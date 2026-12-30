@@ -63,7 +63,7 @@ export function shiftPeriod(period: string, deltaMonths: number): string {
 }
 
 export function listPeriodsBetween(start: string, end: string): string[] {
-  if (!start || !end || start > end) return [end || currentPeriod()];
+  if (!start || !end || start > end) return [];
   const result: string[] = [];
   let cur = start;
   let guard = 0;
