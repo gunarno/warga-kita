@@ -146,7 +146,8 @@ export default function WargaKitaApp({
     | { type: 'rejectResident'; resident: Profile }
   >(null);
 
-  const isPengurus = me.role === 'pengurus';
+  const isPengurus = me.role === 'pengurus' || me.role === 'administrator';
+  const roleLabel = me.role === 'administrator' ? 'Administrator' : me.role === 'pengurus' ? 'Pengurus' : 'Warga';
   const myHousehold = useMemo(
     () => households.find((h) => h.id === me.household_id || h.house_number.toUpperCase() === me.house_number.toUpperCase()) || null,
     [households, me.household_id, me.house_number]
@@ -831,7 +832,7 @@ export default function WargaKitaApp({
 
           <div className="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
             <p className="text-xs font-bold text-slate-900 truncate">{me.full_name}</p>
-            <p className="text-[11px] text-slate-500 truncate">Rumah {me.house_number} · {isPengurus ? 'Pengurus' : 'Warga'}</p>
+            <p className="text-[11px] text-slate-500 truncate">Rumah {me.house_number} · {roleLabel}</p>
             <div className="flex gap-2 mt-2">
               <button
                 onClick={() => setModal({ type: 'editProfile' })}
@@ -922,7 +923,7 @@ export default function WargaKitaApp({
               <div className="bg-gradient-to-br from-brand-800 via-brand-700 to-emerald-600 rounded-2xl p-5 text-white shadow-sm">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-white/15 px-2.5 py-1 rounded-full mb-2.5">
                   {isPengurus ? <ShieldCheck className="w-3 h-3" /> : <User className="w-3 h-3" />}
-                  {isPengurus ? 'Pengurus RT' : `Rumah ${me.house_number} · ${me.full_name}`}
+                  {isPengurus ? roleLabel : `Rumah ${me.house_number} · ${me.full_name}`}
                 </span>
                 <h2 className="text-xl font-bold leading-snug">Halo, {me.full_name.split(' ')[0]}!</h2>
                 <p className="text-xs text-emerald-100 mt-1">

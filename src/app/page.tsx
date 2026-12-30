@@ -39,7 +39,7 @@ export default async function HomePage() {
   };
 
   // Gerbang Lapor RT: akun non-pengurus yang belum disetujui tampilkan layar tunggu
-  if (currentUser.role !== 'pengurus' && currentUser.account_status !== 'approved') {
+  if (currentUser.role !== 'pengurus' && currentUser.role !== 'administrator' && currentUser.account_status !== 'approved') {
     return <PendingScreen profile={currentUser} />;
   }
 

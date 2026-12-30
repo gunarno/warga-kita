@@ -1,4 +1,4 @@
-export type UserRole = 'warga' | 'pengurus';
+export type UserRole = 'warga' | 'pengurus' | 'administrator';
 export type AccountStatus = 'pending' | 'approved' | 'rejected';
 export type OccupancyStatus = 'Pemilik' | 'Kontrak';
 export type FeeStatus = 'Belum Bayar' | 'Menunggu Verifikasi' | 'Lunas' | 'Ditolak';
