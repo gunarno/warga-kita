@@ -109,7 +109,7 @@ export default function WargaKitaApp({
 
   const [me, setMe] = useState<Profile>(initialUser);
   const [residents, setResidents] = useState<Profile[]>(initialResidents);
-  const [households] = useState<Household[]>(initialHouseholds);
+  const [households, setHouseholds] = useState<Household[]>(initialHouseholds);
   const [payments, setPayments] = useState<FeePayment[]>(initialPayments);
   const [rateHistory, setRateHistory] = useState<FeeRateHistory[]>(initialRateHistory);
   const [transactions, setTransactions] = useState<Transaction[]>(initialTransactions);
@@ -134,6 +134,7 @@ export default function WargaKitaApp({
     | { type: 'sos' }
     | { type: 'notif' }
     | { type: 'wargaDetail'; resident: Profile }
+    | { type: 'householdDetail'; household: Household }
     | { type: 'editProfile' }
     | { type: 'payConfirm' }
     | { type: 'updateRate' }
@@ -603,14 +604,9 @@ export default function WargaKitaApp({
   async function handleUpdateProfile(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
-    const cleanHouse = String(fd.get('house_number')).trim().toUpperCase();
-    if (!/^[A-Z]+-[0-9]{2}$/.test(cleanHouse)) {
-      showToast('Format no. rumah harus HURUF KAPITAL-2 digit angka (contoh: A-01, ABC-01).', 'warning');
-      return;
-    }
     const updated = {
       full_name: String(fd.get('full_name')).trim(),
-      house_number: cleanHouse,
+      house_number: String(fd.get('house_number')).trim().toUpperCase(),
       kk_number: String(fd.get('kk_number') || '').trim() || null,
       phone: String(fd.get('phone') || '').trim() || null,
       emergency_contact: String(fd.get('emergency_contact') || '').trim() || null,
@@ -663,6 +659,16 @@ export default function WargaKitaApp({
     setResidents((prev) =>
       prev.map((x) => (x.id === r.id ? { ...x, account_status: 'approved', rejection_reason: null } : x))
     );
+    if (r.household_id) {
+      setHouseholds((prev) =>
+        prev.map((h) => {
+          if (h.id !== r.household_id) return h;
+          const cur = h.family_members || [];
+          if (cur.includes(r.full_name)) return h;
+          return { ...h, family_members: [...cur, r.full_name] };
+        })
+      );
+    }
     await pushNotification(
       'Akun Warga Disetujui',
       `Selamat datang ${r.full_name} (${r.house_number}), akses Warga Kita Anda sudah aktif.`,
@@ -692,6 +698,55 @@ export default function WargaKitaApp({
     setModal(null);
     showToast(`Pendaftaran ${r.full_name} ditolak`, 'warning');
   }
+
+  async function handleUpdateHousehold(e: React.FormEvent<HTMLFormElement>, h: Household) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const head_name = String(fd.get('head_name')).trim() || h.head_name;
+    const family_members = String(fd.get('family_members') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const kk_number = String(fd.get('kk_number') || '').trim() || null;
+    const occupancy_status = String(fd.get('occupancy_status') || h.occupancy_status) as 'Pemilik' | 'Kontrak';
+
+    const { data, error } = await supabase
+      .from('households')
+      .update({
+        head_name,
+        family_members,
+        kk_number,
+        occupancy_status,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', h.id)
+      .select()
+      .single();
+
+    if (error) {
+      showToast('Gagal memperbarui data rumah.', 'danger');
+      return;
+    }
+
+    const updated = data as Household;
+    setHouseholds((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    setModal({ type: 'householdDetail', household: updated });
+    showToast(`Data Rumah ${updated.house_number} diperbarui`, 'success');
+  }
+
+  const filteredHouseholds = households.filter((h) => {
+    const q = wargaSearch.trim().toLowerCase();
+    const okStatus = wargaFilter === 'semua' || h.occupancy_status === wargaFilter;
+    const linked = approvedResidents.filter((r) => r.household_id === h.id || r.house_number.toUpperCase() === h.house_number.toUpperCase());
+    const okQuery =
+      !q ||
+      h.house_number.toLowerCase().includes(q) ||
+      h.head_name.toLowerCase().includes(q) ||
+      h.family_members.some((m) => m.toLowerCase().includes(q)) ||
+      h.vehicles.some((v) => v.toLowerCase().includes(q)) ||
+      linked.some((r) => r.full_name.toLowerCase().includes(q));
+    return okStatus && okQuery;
+  });
 
   const filteredResidents = approvedResidents.filter((r) => {
     const q = wargaSearch.trim().toLowerCase();
@@ -1025,27 +1080,42 @@ export default function WargaKitaApp({
               </div>
 
               <div className="grid sm:grid-cols-2 gap-3">
-                {filteredResidents.map((r) => (
-                  <button
-                    key={r.id}
-                    onClick={() => setModal({ type: 'wargaDetail', resident: r })}
-                    className="text-left bg-white hover:border-brand-300 rounded-2xl p-4 border border-slate-200/80 shadow-sm flex items-start gap-3.5"
-                  >
-                    <div className="w-12 h-12 rounded-xl bg-brand-50 text-brand-800 font-extrabold text-sm flex items-center justify-center shrink-0">
-                      {r.house_number}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="font-bold text-sm text-slate-900 truncate">{r.full_name}</p>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${r.occupancy_status === 'Pemilik' ? 'bg-brand-50 text-brand-700' : 'bg-amber-50 text-amber-700'}`}>
-                          {r.occupancy_status}
-                        </span>
+                {filteredHouseholds.map((h) => {
+                  const linked = approvedResidents.filter(
+                    (r) => r.household_id === h.id || r.house_number.toUpperCase() === h.house_number.toUpperCase()
+                  );
+                  const memberCount = new Set([
+                    h.head_name,
+                    ...(h.family_members || []),
+                    ...linked.map((r) => r.full_name)
+                  ].filter(Boolean)).size;
+                  return (
+                    <button
+                      key={h.id}
+                      onClick={() => setModal({ type: 'householdDetail', household: h })}
+                      className="text-left bg-white hover:border-brand-300 rounded-2xl p-4 border border-slate-200/80 shadow-sm flex items-start gap-3.5"
+                    >
+                      <div className="w-12 h-12 rounded-xl bg-brand-50 text-brand-800 font-extrabold text-sm flex items-center justify-center shrink-0">
+                        {h.house_number}
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">{r.family_members.length} anggota · {r.vehicles.length} kendaraan</p>
-                      <p className="text-[11px] text-slate-500 mt-1.5 flex items-center gap-1"><Phone className="w-3 h-3" /> {r.phone || '-'}</p>
-                    </div>
-                  </button>
-                ))}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold text-sm text-slate-900 truncate">{h.head_name}</p>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${h.occupancy_status === 'Pemilik' ? 'bg-brand-50 text-brand-700' : 'bg-amber-50 text-amber-700'}`}>
+                            {h.occupancy_status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-brand-700 font-semibold mt-0.5">Kepala Keluarga</p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {memberCount} anggota keluarga · {linked.length} akun terhubung
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
+                          <Phone className="w-3 h-3" /> {h.phone || linked[0]?.phone || '-'}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1376,6 +1446,7 @@ export default function WargaKitaApp({
                 {modal.type === 'sos' && 'Panic Button — Sinyal Darurat'}
                 {modal.type === 'notif' && 'Notifikasi'}
                 {modal.type === 'wargaDetail' && `Detail Rumah ${modal.resident.house_number}`}
+                {modal.type === 'householdDetail' && `Rumah ${modal.household.house_number} — ${modal.household.head_name}`}
                 {modal.type === 'editProfile' && 'Profil Warga Saya'}
                 {modal.type === 'payConfirm' && 'Konfirmasi Transfer Iuran (Rapel)'}
                 {modal.type === 'updateRate' && 'Ubah Tarif Iuran Bulanan'}
@@ -1439,6 +1510,111 @@ export default function WargaKitaApp({
                 </div>
               )}
 
+              {modal.type === 'householdDetail' && (() => {
+                const h = modal.household;
+                const linked = approvedResidents.filter(
+                  (r) => r.household_id === h.id || r.house_number.toUpperCase() === h.house_number.toUpperCase()
+                );
+                const allMembers = Array.from(new Set([
+                  ...(h.family_members || []),
+                  ...linked.map((r) => r.full_name)
+                ].filter(Boolean)));
+                const canSeeJoinCode = isPengurus || myHousehold?.id === h.id;
+                return (
+                  <div className="space-y-3 text-sm">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <div>
+                        <p className="text-[11px] font-semibold text-brand-700 uppercase">Kepala Keluarga</p>
+                        <p className="font-bold text-base text-slate-900">{h.head_name}</p>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${h.occupancy_status === 'Pemilik' ? 'bg-brand-50 text-brand-700' : 'bg-amber-50 text-amber-700'}`}>
+                        {h.occupancy_status}
+                      </span>
+                    </div>
+
+                    {canSeeJoinCode && h.join_code && (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[10px] font-semibold text-emerald-800 uppercase">Kode Gabung Rumah</p>
+                          <p className="font-mono font-extrabold text-brand-800 tracking-wider">{h.join_code}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(h.join_code);
+                            showToast('Kode Gabung Rumah disalin!', 'success');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold"
+                        >
+                          Salin
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="bg-slate-50 rounded-xl p-3">
+                      <p className="text-[11px] text-slate-500">Nomor KK</p>
+                      <p className="font-mono font-semibold">{isPengurus ? (h.kk_number || '-') : maskKK(h.kk_number)}</p>
+                    </div>
+
+                    <div className="bg-slate-50 rounded-xl p-3">
+                      <p className="text-[11px] text-slate-500 mb-1.5">Akun Warga Terhubung ({linked.length})</p>
+                      {linked.length === 0 ? (
+                        <p className="text-xs text-slate-400">Belum ada akun login terhubung.</p>
+                      ) : (
+                        <ul className="space-y-1 text-xs">
+                          {linked.map((acc) => (
+                            <li key={acc.id} className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-800">{acc.full_name}</span>
+                              <span className="text-[10px] text-slate-500">{acc.email || acc.phone || ''}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="bg-slate-50 rounded-xl p-3">
+                      <p className="text-[11px] text-slate-500 mb-1">Anggota Keluarga ({allMembers.length})</p>
+                      <p className="text-xs text-slate-700">{allMembers.length ? allMembers.join(', ') : 'Belum diisi'}</p>
+                    </div>
+
+                    <div className="bg-slate-50 rounded-xl p-3">
+                      <p className="text-[11px] text-slate-500 mb-1 flex items-center gap-1"><Car className="w-3.5 h-3.5" /> Kendaraan</p>
+                      <p className="text-xs text-slate-700">{h.vehicles.length ? h.vehicles.join(', ') : 'Belum diisi'}</p>
+                    </div>
+
+                    {isPengurus && (
+                      <form onSubmit={(e) => handleUpdateHousehold(e, h)} className="pt-3 border-t border-slate-200 space-y-2.5">
+                        <p className="text-xs font-bold text-slate-800">Kelola Keluarga (Khusus Pengurus RT)</p>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Kepala Keluarga</label>
+                          <input name="head_name" defaultValue={h.head_name} required className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">Status Hunian</label>
+                            <select name="occupancy_status" defaultValue={h.occupancy_status} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white">
+                              <option value="Pemilik">Pemilik</option>
+                              <option value="Kontrak">Kontrak</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nomor KK</label>
+                            <input name="kk_number" defaultValue={h.kk_number || ''} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Daftar Anggota Keluarga (pisahkan koma)</label>
+                          <textarea name="family_members" rows={2} defaultValue={allMembers.join(', ')} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                        </div>
+                        <button type="submit" className="w-full py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold">
+                          Simpan Perubahan Rumah
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                );
+              })()}
+
               {modal.type === 'wargaDetail' && (
                 <div className="space-y-3 text-sm">
                   <p className="font-bold text-base">{modal.resident.full_name} ({modal.resident.house_number})</p>
@@ -1487,7 +1663,7 @@ export default function WargaKitaApp({
                     </div>
                   )}
                   <div className="grid grid-cols-3 gap-2">
-                    <input name="house_number" defaultValue={me.house_number} required pattern="^[A-Z]+-[0-9]{2}$" title="Contoh: A-01, A-17, atau ABC-01" placeholder="A-01" className="px-3 py-2 rounded-xl border border-slate-200 text-sm uppercase" />
+                    <input name="house_number" defaultValue={me.house_number} required placeholder="No. Rumah" className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                     <input name="full_name" defaultValue={me.full_name} required placeholder="Nama Lengkap" className="col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   </div>
                   <input name="kk_number" defaultValue={me.kk_number || ''} placeholder="Nomor KK (16 digit)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
