@@ -204,7 +204,7 @@ export default function WargaKitaApp({
   const billingStartPeriod = useMemo(() => {
     if (rateHistory.length === 0) return period;
     const sorted = [...rateHistory].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
-    return sorted[0].effective_from <= period ? sorted[0].effective_from : period;
+    return sorted[0].effective_from;
   }, [rateHistory, period]);
 
   const activePeriodsUpToNow = useMemo(
