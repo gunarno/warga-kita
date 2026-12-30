@@ -38,6 +38,10 @@ export default function LoginPage() {
         router.push('/');
         router.refresh();
       } else {
+        const cleanHouse = houseNumber.trim().toUpperCase();
+        if (regMode === 'new_house' && !/^[A-Z]+-[0-9]{2}$/.test(cleanHouse)) {
+          throw new Error('Format nomor rumah harus HURUF KAPITAL-2 digit angka (contoh: A-01, A-17, atau ABC-01).');
+        }
         const { error: err } = await supabase.auth.signUp({
           email,
           password,
@@ -152,7 +156,9 @@ export default function LoginPage() {
                       <input
                         required
                         value={houseNumber}
-                        onChange={(e) => setHouseNumber(e.target.value)}
+                        onChange={(e) => setHouseNumber(e.target.value.toUpperCase())}
+                        pattern="^[A-Z]+-[0-9]{2}$"
+                        title="Contoh: A-01, A-17, atau ABC-01"
                         placeholder="A-01"
                         className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
                       />

@@ -603,9 +603,14 @@ export default function WargaKitaApp({
   async function handleUpdateProfile(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
+    const cleanHouse = String(fd.get('house_number')).trim().toUpperCase();
+    if (!/^[A-Z]+-[0-9]{2}$/.test(cleanHouse)) {
+      showToast('Format no. rumah harus HURUF KAPITAL-2 digit angka (contoh: A-01, ABC-01).', 'warning');
+      return;
+    }
     const updated = {
       full_name: String(fd.get('full_name')).trim(),
-      house_number: String(fd.get('house_number')).trim().toUpperCase(),
+      house_number: cleanHouse,
       kk_number: String(fd.get('kk_number') || '').trim() || null,
       phone: String(fd.get('phone') || '').trim() || null,
       emergency_contact: String(fd.get('emergency_contact') || '').trim() || null,
@@ -1482,7 +1487,7 @@ export default function WargaKitaApp({
                     </div>
                   )}
                   <div className="grid grid-cols-3 gap-2">
-                    <input name="house_number" defaultValue={me.house_number} required placeholder="No. Rumah" className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                    <input name="house_number" defaultValue={me.house_number} required pattern="^[A-Z]+-[0-9]{2}$" title="Contoh: A-01, A-17, atau ABC-01" placeholder="A-01" className="px-3 py-2 rounded-xl border border-slate-200 text-sm uppercase" />
                     <input name="full_name" defaultValue={me.full_name} required placeholder="Nama Lengkap" className="col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   </div>
                   <input name="kk_number" defaultValue={me.kk_number || ''} placeholder="Nomor KK (16 digit)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
