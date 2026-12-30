@@ -1,0 +1,1252 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  Home,
+  Users,
+  Wallet,
+  Megaphone,
+  MessageSquareWarning,
+  Siren,
+  Bell,
+  Search,
+  Plus,
+  X,
+  LogOut,
+  ShieldCheck,
+  User,
+  Copy,
+  Pin,
+  Clock,
+  MapPin,
+  Phone,
+  Car,
+  ArrowDownLeft,
+  ArrowUpRight,
+  CheckCircle2,
+  Wrench,
+  CalendarDays,
+  ShieldAlert,
+  Flame,
+  HeartPulse,
+  CloudRain
+} from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
+import {
+  currentPeriodLabel,
+  formatDate,
+  formatRp,
+  formatTime,
+  maskKK
+} from '@/lib/format';
+import type {
+  Agenda,
+  Announcement,
+  Complaint,
+  ComplaintStatus,
+  EmergencyAlert,
+  FeePayment,
+  NotificationItem,
+  Profile,
+  Transaction
+} from '@/types/database';
+
+type TabId = 'beranda' | 'warga' | 'keuangan' | 'info' | 'layanan';
+
+interface Props {
+  initialUser: Profile;
+  initialResidents: Profile[];
+  initialPayments: FeePayment[];
+  initialTransactions: Transaction[];
+  initialAnnouncements: Announcement[];
+  initialAgendas: Agenda[];
+  initialComplaints: Complaint[];
+  initialNotifications: NotificationItem[];
+  initialEmergency: EmergencyAlert | null;
+  period: string;
+}
+
+const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
+  { id: 'beranda', label: 'Beranda', icon: Home },
+  { id: 'warga', label: 'Warga', icon: Users },
+  { id: 'keuangan', label: 'Keuangan', icon: Wallet },
+  { id: 'info', label: 'Info', icon: Megaphone },
+  { id: 'layanan', label: 'Layanan', icon: MessageSquareWarning }
+];
+
+export default function WargaKitaApp({
+  initialUser,
+  initialResidents,
+  initialPayments,
+  initialTransactions,
+  initialAnnouncements,
+  initialAgendas,
+  initialComplaints,
+  initialNotifications,
+  initialEmergency,
+  period
+}: Props) {
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+  const rtName = process.env.NEXT_PUBLIC_RT_NAME || 'RT 04 / RW 02 · Griya Asri';
+  const monthlyFee = Number(process.env.NEXT_PUBLIC_MONTHLY_FEE || 100000);
+  const bankInfo = process.env.NEXT_PUBLIC_BANK_INFO || 'BCA 123-456-7890 a.n. Kas RT 04 Griya Asri';
+  const periodLabel = currentPeriodLabel();
+
+  const [me, setMe] = useState<Profile>(initialUser);
+  const [residents, setResidents] = useState<Profile[]>(initialResidents);
+  const [payments, setPayments] = useState<FeePayment[]>(initialPayments);
+  const [transactions, setTransactions] = useState<Transaction[]>(initialTransactions);
+  const [announcements, setAnnouncements] = useState<Announcement[]>(initialAnnouncements);
+  const [agendas, setAgendas] = useState<Agenda[]>(initialAgendas);
+  const [complaints, setComplaints] = useState<Complaint[]>(initialComplaints);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(initialNotifications);
+  const [activeEmergency, setActiveEmergency] = useState<EmergencyAlert | null>(initialEmergency);
+
+  const [activeTab, setActiveTab] = useState<TabId>('beranda');
+  const [keuanganSubTab, setKeuanganSubTab] = useState<'iuran' | 'kas'>('iuran');
+  const [infoSubTab, setInfoSubTab] = useState<'pengumuman' | 'agenda'>('pengumuman');
+  const [wargaFilter, setWargaFilter] = useState<'semua' | 'Pemilik' | 'Kontrak'>('semua');
+  const [wargaSearch, setWargaSearch] = useState('');
+  const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
+
+  const [toast, setToast] = useState<{ msg: string; tone: 'dark' | 'success' | 'danger' | 'warning' } | null>(null);
+  const [modal, setModal] = useState<
+    | null
+    | { type: 'sos' }
+    | { type: 'notif' }
+    | { type: 'wargaDetail'; resident: Profile }
+    | { type: 'editProfile' }
+    | { type: 'payConfirm' }
+    | { type: 'addTx' }
+    | { type: 'addInfo' }
+    | { type: 'addComplaint' }
+    | { type: 'replyComplaint'; complaint: Complaint }
+  >(null);
+
+  const isPengurus = me.role === 'pengurus';
+
+  function showToast(msg: string, tone: 'dark' | 'success' | 'danger' | 'warning' = 'dark') {
+    setToast({ msg, tone });
+    setTimeout(() => setToast(null), 3000);
+  }
+
+  // Subscribe ke Supabase Realtime untuk Panic Button & Notifikasi in-app
+  useEffect(() => {
+    const channel = supabase
+      .channel('warga-kita-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'emergency_alerts' },
+        (payload) => {
+          const row = payload.new as EmergencyAlert;
+          if (!row) return;
+          if (row.status === 'aktif') {
+            setActiveEmergency(row);
+            showToast(`DARURAT: ${row.alert_type} di Rumah ${row.house_number}!`, 'danger');
+          } else {
+            setActiveEmergency((prev) => (prev?.id === row.id ? null : prev));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications' },
+        (payload) => {
+          const row = payload.new as NotificationItem;
+          if (!row) return;
+          if (row.recipient_id === null || row.recipient_id === me.id || isPengurus) {
+            setNotifications((prev) => [row, ...prev]);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [supabase, me.id, isPengurus]);
+
+  const financeSummary = useMemo(() => {
+    const masuk = transactions.filter((t) => t.type === 'masuk').reduce((s, t) => s + Number(t.amount || 0), 0);
+    const keluar = transactions.filter((t) => t.type === 'keluar').reduce((s, t) => s + Number(t.amount || 0), 0);
+    return { masuk, keluar, saldo: masuk - keluar };
+  }, [transactions]);
+
+  const latestPaymentByResident = useMemo(() => {
+    const map = new Map<string, FeePayment>();
+    for (const p of payments) {
+      if (!map.has(p.resident_id)) map.set(p.resident_id, p);
+    }
+    return map;
+  }, [payments]);
+
+  const feeCounts = useMemo(() => {
+    let lunas = 0;
+    let verif = 0;
+    let belum = 0;
+    for (const r of residents) {
+      const p = latestPaymentByResident.get(r.id);
+      if (p?.status === 'Lunas') lunas++;
+      else if (p?.status === 'Menunggu Verifikasi') verif++;
+      else belum++;
+    }
+    return { lunas, verif, belum };
+  }, [residents, latestPaymentByResident]);
+
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
+
+  async function pushNotification(
+    title: string,
+    message: string,
+    target_tab: TabId,
+    notif_type: 'info' | 'brand' | 'warning' | 'danger' = 'info',
+    recipient_id: string | null = null
+  ) {
+    await supabase.from('notifications').insert({
+      recipient_id,
+      title,
+      message,
+      target_tab,
+      notif_type
+    });
+  }
+
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    router.push('/login');
+    router.refresh();
+  }
+
+  async function handleTriggerSos(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const alert_type = String(fd.get('sosType'));
+    const house_number = String(fd.get('sosHouse') || me.house_number).trim();
+    const note = String(fd.get('sosNote') || '').trim();
+
+    const { data, error } = await supabase
+      .from('emergency_alerts')
+      .insert({
+        reporter_id: me.id,
+        reporter_name: me.full_name,
+        house_number,
+        alert_type,
+        note: note || null,
+        status: 'aktif'
+      })
+      .select()
+      .single();
+
+    if (error) {
+      showToast('Gagal mengirim sinyal darurat.', 'danger');
+      return;
+    }
+
+    setActiveEmergency(data as EmergencyAlert);
+    await pushNotification(
+      `DARURAT: ${alert_type}`,
+      `Sinyal dari Rumah ${house_number} (${me.full_name}).${note ? ' ' + note : ''}`,
+      'beranda',
+      'danger',
+      null
+    );
+    setModal(null);
+    showToast('Sinyal darurat dikirim ke seluruh warga!', 'danger');
+  }
+
+  async function handleResolveEmergency() {
+    if (!activeEmergency) return;
+    await supabase
+      .from('emergency_alerts')
+      .update({ status: 'aman', resolved_by: me.id, resolved_at: new Date().toISOString() })
+      .eq('id', activeEmergency.id);
+    await pushNotification(
+      'Situasi Aman',
+      `Status darurat ${activeEmergency.alert_type} di Rumah ${activeEmergency.house_number} telah diselesaikan.`,
+      'beranda',
+      'brand',
+      null
+    );
+    setActiveEmergency(null);
+    showToast('Status darurat ditandai aman', 'success');
+  }
+
+  async function handlePayConfirm(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const method = String(fd.get('method'));
+    const note = String(fd.get('note') || '').trim();
+    const { data, error } = await supabase
+      .from('fee_payments')
+      .insert({
+        resident_id: me.id,
+        period,
+        amount: monthlyFee,
+        method,
+        note,
+        status: 'Menunggu Verifikasi'
+      })
+      .select()
+      .single();
+    if (error) return showToast('Gagal mengirim konfirmasi.', 'danger');
+    setPayments((prev) => [data as FeePayment, ...prev]);
+    await pushNotification(
+      'Konfirmasi Iuran Masuk',
+      `${me.full_name} (${me.house_number}) mengirim konfirmasi ${method} · ${note}.`,
+      'keuangan',
+      'warning',
+      null
+    );
+    setModal(null);
+    showToast('Konfirmasi dikirim ke bendahara', 'success');
+  }
+
+  async function handleVerifyPayment(resident: Profile, payment: FeePayment, approve: boolean) {
+    const newStatus = approve ? 'Lunas' : 'Ditolak';
+    const { error } = await supabase
+      .from('fee_payments')
+      .update({ status: newStatus, verified_by: me.id, verified_at: new Date().toISOString() })
+      .eq('id', payment.id);
+    if (error) return showToast('Gagal memproses verifikasi.', 'danger');
+
+    setPayments((prev) => prev.map((p) => (p.id === payment.id ? { ...p, status: newStatus } : p)));
+
+    if (approve) {
+      const { data: tx } = await supabase
+        .from('transactions')
+        .insert({
+          tx_date: new Date().toISOString().slice(0, 10),
+          type: 'masuk',
+          category: 'Iuran Warga',
+          description: `Iuran ${periodLabel} — ${resident.full_name} (${resident.house_number})`,
+          amount: payment.amount,
+          created_by: me.id
+        })
+        .select()
+        .single();
+      if (tx) setTransactions((prev) => [tx as Transaction, ...prev]);
+      await pushNotification(
+        'Iuran Diverifikasi',
+        `Pembayaran iuran ${resident.full_name} (${resident.house_number}) LUNAS.`,
+        'keuangan',
+        'brand',
+        resident.id
+      );
+      showToast(`Iuran ${resident.house_number} diterima`, 'success');
+    } else {
+      await pushNotification(
+        'Verifikasi Ditolak',
+        `Mohon periksa kembali konfirmasi iuran ${resident.house_number}.`,
+        'keuangan',
+        'warning',
+        resident.id
+      );
+      showToast(`Verifikasi ${resident.house_number} ditolak`, 'warning');
+    }
+  }
+
+  async function handleAddTx(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const { data, error } = await supabase
+      .from('transactions')
+      .insert({
+        tx_date: new Date().toISOString().slice(0, 10),
+        type: String(fd.get('type')),
+        category: String(fd.get('category')).trim(),
+        description: String(fd.get('desc')).trim(),
+        amount: Number(fd.get('amount')),
+        created_by: me.id
+      })
+      .select()
+      .single();
+    if (error) return showToast('Gagal mencatat transaksi.', 'danger');
+    setTransactions((prev) => [data as Transaction, ...prev]);
+    setModal(null);
+    showToast('Transaksi kas tercatat', 'success');
+  }
+
+  async function handleAddInfo(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    if (infoSubTab === 'pengumuman') {
+      const title = String(fd.get('title')).trim();
+      const { data, error } = await supabase
+        .from('announcements')
+        .insert({
+          title,
+          category: String(fd.get('category')),
+          body: String(fd.get('body')).trim(),
+          pinned: Boolean(fd.get('pinned')),
+          author_name: me.full_name,
+          created_by: me.id
+        })
+        .select()
+        .single();
+      if (error) return showToast('Gagal membuat pengumuman.', 'danger');
+      setAnnouncements((prev) => [data as Announcement, ...prev]);
+      await pushNotification('Pengumuman Baru', title, 'info', 'brand', null);
+      showToast('Pengumuman diterbitkan', 'success');
+    } else {
+      const title = String(fd.get('title')).trim();
+      const { data, error } = await supabase
+        .from('agendas')
+        .insert({
+          title,
+          agenda_date: String(fd.get('date')),
+          time_label: String(fd.get('time')).trim(),
+          location: String(fd.get('location')).trim(),
+          agenda_type: String(fd.get('type')),
+          created_by: me.id
+        })
+        .select()
+        .single();
+      if (error) return showToast('Gagal menambah agenda.', 'danger');
+      setAgendas((prev) => [...prev, data as Agenda].sort((a, b) => a.agenda_date.localeCompare(b.agenda_date)));
+      await pushNotification('Agenda Baru', `${title} pada ${formatDate(String(fd.get('date')))}.`, 'info', 'brand', null);
+      showToast('Agenda ditambahkan', 'success');
+    }
+    setModal(null);
+  }
+
+  async function handleAddComplaint(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const location = String(fd.get('location')).trim();
+    const { data, error } = await supabase
+      .from('complaints')
+      .insert({
+        resident_id: me.id,
+        resident_name: me.full_name,
+        house_number: me.house_number,
+        category: String(fd.get('category')),
+        location,
+        description: String(fd.get('desc')).trim(),
+        status: 'Menunggu'
+      })
+      .select()
+      .single();
+    if (error) return showToast('Gagal mengirim laporan.', 'danger');
+    setComplaints((prev) => [data as Complaint, ...prev]);
+    await pushNotification('Laporan Warga Baru', `${me.full_name} (${me.house_number}) melaporkan ${String(fd.get('category'))} di ${location}.`, 'layanan', 'warning', null);
+    setModal(null);
+    showToast('Laporan berhasil dikirim', 'success');
+  }
+
+  async function handleUpdateComplaintStatus(c: Complaint, status: ComplaintStatus) {
+    const { error } = await supabase.from('complaints').update({ status }).eq('id', c.id);
+    if (error) return showToast('Gagal memperbarui status.', 'danger');
+    setComplaints((prev) => prev.map((x) => (x.id === c.id ? { ...x, status } : x)));
+    await pushNotification('Status Laporan Diperbarui', `Laporan di ${c.location} kini ${status}.`, 'layanan', 'brand', c.resident_id);
+    showToast(`Status diubah ke ${status}`, 'success');
+  }
+
+  async function handleReplyComplaint(e: React.FormEvent<HTMLFormElement>, c: Complaint) {
+    e.preventDefault();
+    const reply = String(new FormData(e.currentTarget).get('reply')).trim();
+    const { error } = await supabase.from('complaints').update({ reply }).eq('id', c.id);
+    if (error) return showToast('Gagal menyimpan balasan.', 'danger');
+    setComplaints((prev) => prev.map((x) => (x.id === c.id ? { ...x, reply } : x)));
+    await pushNotification('Tanggapan Pengurus', `Laporan Anda di ${c.location} telah ditanggapi.`, 'layanan', 'brand', c.resident_id);
+    setModal(null);
+    showToast('Tanggapan disimpan', 'success');
+  }
+
+  async function handleUpdateProfile(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const updated = {
+      full_name: String(fd.get('full_name')).trim(),
+      house_number: String(fd.get('house_number')).trim().toUpperCase(),
+      kk_number: String(fd.get('kk_number') || '').trim() || null,
+      phone: String(fd.get('phone') || '').trim() || null,
+      emergency_contact: String(fd.get('emergency_contact') || '').trim() || null,
+      family_members: String(fd.get('family_members') || '').split(',').map((s) => s.trim()).filter(Boolean),
+      vehicles: String(fd.get('vehicles') || '').split(',').map((s) => s.trim()).filter(Boolean)
+    };
+    const { data, error } = await supabase.from('profiles').update(updated).eq('id', me.id).select().single();
+    if (error) return showToast('Gagal memperbarui profil.', 'danger');
+    const p = data as Profile;
+    setMe(p);
+    setResidents((prev) => prev.map((r) => (r.id === p.id ? p : r)));
+    setModal(null);
+    showToast('Profil warga diperbarui', 'success');
+  }
+
+  async function markAllRead() {
+    const unreadIds = notifications.filter((n) => !n.is_read).map((n) => n.id);
+    if (unreadIds.length) {
+      await supabase.from('notifications').update({ is_read: true }).in('id', unreadIds);
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    }
+  }
+
+  const filteredResidents = residents.filter((r) => {
+    const q = wargaSearch.trim().toLowerCase();
+    const okStatus = wargaFilter === 'semua' || r.occupancy_status === wargaFilter;
+    const okQuery =
+      !q ||
+      r.full_name.toLowerCase().includes(q) ||
+      r.house_number.toLowerCase().includes(q) ||
+      r.vehicles.some((v) => v.toLowerCase().includes(q));
+    return okStatus && okQuery;
+  });
+
+  const filteredComplaints = complaints.filter((c) => layananFilter === 'semua' || c.status === layananFilter);
+  const myPayment = latestPaymentByResident.get(me.id);
+  const pctLunas = residents.length ? Math.round((feeCounts.lunas / residents.length) * 100) : 0;
+
+  return (
+    <div className="flex min-h-screen bg-slate-100/80">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
+        <div className="flex items-center gap-3 px-6 h-16 border-b border-slate-100">
+          <div className="w-9 h-9 rounded-xl bg-brand-700 text-white flex items-center justify-center shadow-sm">
+            <Home className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="font-bold text-slate-900 leading-tight">Warga Kita</p>
+            <p className="text-[11px] font-medium text-slate-500">{rtName}</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 px-3 py-4 space-y-1">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                onClick={() => setActiveTab(id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
+                  active ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{label}</span>
+                {id === 'keuangan' && isPengurus && feeCounts.verif > 0 && (
+                  <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">
+                    {feeCounts.verif}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-100 space-y-3">
+          <button
+            onClick={() => setModal({ type: 'sos' })}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-sm shadow-sm sos-pulse"
+          >
+            <Siren className="w-4 h-4" />
+            <span>Panic Button (SOS)</span>
+          </button>
+
+          <div className="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+            <p className="text-xs font-bold text-slate-900 truncate">{me.full_name}</p>
+            <p className="text-[11px] text-slate-500 truncate">Rumah {me.house_number} · {isPengurus ? 'Pengurus' : 'Warga'}</p>
+            <div className="flex gap-2 mt-2">
+              <button
+                onClick={() => setModal({ type: 'editProfile' })}
+                className="flex-1 text-[11px] font-semibold py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700"
+              >
+                Profil Saya
+              </button>
+              <button
+                onClick={handleLogout}
+                className="px-2.5 text-[11px] font-semibold py-1.5 rounded-lg bg-white border border-slate-200 text-red-600 flex items-center gap-1"
+              >
+                <LogOut className="w-3 h-3" /> Keluar
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="lg:hidden w-8 h-8 rounded-xl bg-brand-700 text-white flex items-center justify-center shrink-0">
+                <Home className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="font-bold text-slate-900 text-base leading-tight truncate">Warga Kita</h1>
+                <p className="text-[11px] text-slate-500 truncate">{rtName}</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setModal({ type: 'sos' })}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm"
+              >
+                <Siren className="w-3.5 h-3.5" />
+                <span>SOS</span>
+              </button>
+              <button
+                onClick={() => setModal({ type: 'notif' })}
+                aria-label="Notifikasi"
+                className="relative w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center border-2 border-white">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Active Emergency Banner */}
+        {activeEmergency && (
+          <div className="bg-red-600 text-white border-b border-red-700">
+            <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3 flex items-start sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center shrink-0 animate-pulse">
+                  <Siren className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-bold text-sm leading-snug">
+                    DARURAT {activeEmergency.alert_type.toUpperCase()} — Rumah {activeEmergency.house_number}
+                  </p>
+                  <p className="text-xs text-red-100">
+                    {activeEmergency.reporter_name} · {formatTime(activeEmergency.created_at)}
+                    {activeEmergency.note ? ` · ${activeEmergency.note}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={handleResolveEmergency}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-white text-red-700 hover:bg-red-50 text-xs font-bold"
+              >
+                Tandai Aman
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 pb-24 lg:pb-10">
+          {activeTab === 'beranda' && (
+            <div className="space-y-5">
+              <div className="bg-gradient-to-br from-brand-800 via-brand-700 to-emerald-600 rounded-2xl p-5 text-white shadow-sm">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-white/15 px-2.5 py-1 rounded-full mb-2.5">
+                  {isPengurus ? <ShieldCheck className="w-3 h-3" /> : <User className="w-3 h-3" />}
+                  {isPengurus ? 'Pengurus RT' : `Rumah ${me.house_number} · ${me.full_name}`}
+                </span>
+                <h2 className="text-xl font-bold leading-snug">Halo, {me.full_name.split(' ')[0]}!</h2>
+                <p className="text-xs text-emerald-100 mt-1">
+                  {isPengurus
+                    ? `${feeCounts.verif} konfirmasi iuran menunggu verifikasi.`
+                    : `Status iuran ${periodLabel}: ${myPayment?.status || 'Belum Bayar'}.`}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
+                  <button onClick={() => { setActiveTab('keuangan'); setKeuanganSubTab('iuran'); }} className="bg-white/15 hover:bg-white/25 rounded-xl py-2.5 px-3 flex items-center gap-2 text-xs font-semibold">
+                    <Wallet className="w-4 h-4" /> Iuran
+                  </button>
+                  <button onClick={() => { setActiveTab('layanan'); setModal({ type: 'addComplaint' }); }} className="bg-white/15 hover:bg-white/25 rounded-xl py-2.5 px-3 flex items-center gap-2 text-xs font-semibold">
+                    <Plus className="w-4 h-4" /> Laporan
+                  </button>
+                  <button onClick={() => setActiveTab('warga')} className="bg-white/15 hover:bg-white/25 rounded-xl py-2.5 px-3 flex items-center gap-2 text-xs font-semibold">
+                    <Users className="w-4 h-4" /> Data Warga
+                  </button>
+                  <button onClick={() => setModal({ type: 'sos' })} className="bg-red-600 hover:bg-red-500 rounded-xl py-2.5 px-3 flex items-center gap-2 text-xs font-bold shadow-sm">
+                    <Siren className="w-4 h-4" /> Panic Button
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm col-span-2 sm:col-span-1">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-medium text-slate-500">Saldo Kas RT</span>
+                    <Wallet className="w-4 h-4 text-brand-700" />
+                  </div>
+                  <p className="text-lg font-extrabold text-slate-900">{formatRp(financeSummary.saldo)}</p>
+                </div>
+                <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-medium text-slate-500">Iuran Lunas</span>
+                    <CheckCircle2 className="w-4 h-4 text-blue-600" />
+                  </div>
+                  <p className="text-lg font-extrabold text-slate-900">{feeCounts.lunas}/{residents.length} KK</p>
+                  <div className="mt-1.5 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-full bg-brand-600 rounded-full" style={{ width: `${pctLunas}%` }} />
+                  </div>
+                </div>
+                <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-medium text-slate-500">Laporan Aktif</span>
+                    <Wrench className="w-4 h-4 text-amber-600" />
+                  </div>
+                  <p className="text-lg font-extrabold text-slate-900">
+                    {complaints.filter((c) => c.status !== 'Selesai').length} Laporan
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <section className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="font-bold text-sm flex items-center gap-1.5"><Megaphone className="w-4 h-4 text-brand-700" /> Pengumuman Terbaru</h3>
+                    <button onClick={() => setActiveTab('info')} className="text-xs font-semibold text-brand-700">Lihat semua</button>
+                  </div>
+                  {announcements[0] ? (
+                    <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-100">
+                      <p className="font-semibold text-sm text-slate-900">{announcements[0].title}</p>
+                      <p className="text-xs text-slate-600 mt-1 line-clamp-3">{announcements[0].body}</p>
+                    </div>
+                  ) : <p className="text-xs text-slate-500">Belum ada pengumuman.</p>}
+                </section>
+
+                <section className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="font-bold text-sm flex items-center gap-1.5"><CalendarDays className="w-4 h-4 text-brand-700" /> Agenda Terdekat</h3>
+                    <button onClick={() => { setActiveTab('info'); setInfoSubTab('agenda'); }} className="text-xs font-semibold text-brand-700">Jadwal</button>
+                  </div>
+                  {agendas.length > 0 ? (
+                    <div className="space-y-2">
+                      {agendas.slice(0, 2).map((g) => (
+                        <div key={g.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                          <p className="text-sm font-semibold text-slate-900">{g.title}</p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">{formatDate(g.agenda_date)} · {g.time_label}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="text-xs text-slate-500">Belum ada agenda.</p>}
+                </section>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'warga' && (
+            <div className="space-y-4">
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={wargaSearch}
+                    onChange={(e) => setWargaSearch(e.target.value)}
+                    placeholder="Cari nama, no. rumah, atau kendaraan..."
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-200 text-sm"
+                  />
+                </div>
+                <button
+                  onClick={() => setModal({ type: 'editProfile' })}
+                  className="px-3.5 py-2.5 rounded-xl bg-brand-700 text-white text-xs font-semibold whitespace-nowrap"
+                >
+                  Edit Profil Saya
+                </button>
+              </div>
+
+              <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                {(['semua', 'Pemilik', 'Kontrak'] as const).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setWargaFilter(f)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap ${
+                      wargaFilter === f ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    {f === 'semua' ? 'Semua Hunian' : f}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
+                {filteredResidents.map((r) => (
+                  <button
+                    key={r.id}
+                    onClick={() => setModal({ type: 'wargaDetail', resident: r })}
+                    className="text-left bg-white hover:border-brand-300 rounded-2xl p-4 border border-slate-200/80 shadow-sm flex items-start gap-3.5"
+                  >
+                    <div className="w-12 h-12 rounded-xl bg-brand-50 text-brand-800 font-extrabold text-sm flex items-center justify-center shrink-0">
+                      {r.house_number}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-sm text-slate-900 truncate">{r.full_name}</p>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${r.occupancy_status === 'Pemilik' ? 'bg-brand-50 text-brand-700' : 'bg-amber-50 text-amber-700'}`}>
+                          {r.occupancy_status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">{r.family_members.length} anggota · {r.vehicles.length} kendaraan</p>
+                      <p className="text-[11px] text-slate-500 mt-1.5 flex items-center gap-1"><Phone className="w-3 h-3" /> {r.phone || '-'}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'keuangan' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 bg-slate-200/70 p-1 rounded-xl">
+                <button
+                  onClick={() => setKeuanganSubTab('iuran')}
+                  className={`py-2 rounded-lg text-xs font-bold ${keuanganSubTab === 'iuran' ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-600'}`}
+                >
+                  Iuran Warga ({feeCounts.lunas}/{residents.length})
+                </button>
+                <button
+                  onClick={() => setKeuanganSubTab('kas')}
+                  className={`py-2 rounded-lg text-xs font-bold ${keuanganSubTab === 'kas' ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-600'}`}
+                >
+                  Laporan Kas RT
+                </button>
+              </div>
+
+              {keuanganSubTab === 'iuran' ? (
+                <>
+                  <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500 uppercase">Transfer Manual</p>
+                      <p className="font-bold text-slate-900 text-sm">{bankInfo}</p>
+                      <p className="text-xs text-slate-500">Iuran rutin: {formatRp(monthlyFee)} / bulan / KK</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => {
+                          navigator.clipboard?.writeText(bankInfo);
+                          showToast('Info rekening disalin!', 'success');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> Salin
+                      </button>
+                      {(!myPayment || myPayment.status === 'Ditolak' || myPayment.status === 'Belum Bayar') && (
+                        <button
+                          onClick={() => setModal({ type: 'payConfirm' })}
+                          className="px-3.5 py-2 rounded-xl bg-brand-700 text-white text-xs font-semibold"
+                        >
+                          Konfirmasi Transfer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm divide-y divide-slate-100 overflow-hidden">
+                    {residents.map((r) => {
+                      const p = latestPaymentByResident.get(r.id);
+                      const status = p?.status || 'Belum Bayar';
+                      return (
+                        <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-800 font-bold text-xs flex items-center justify-center shrink-0">
+                              {r.house_number}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-sm text-slate-900 truncate">{r.full_name}</p>
+                              <p className="text-[11px] text-slate-500 truncate">{p ? `${p.method} · ${p.note || ''}` : 'Belum ada konfirmasi'}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 justify-end">
+                            <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+                              status === 'Lunas' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                              status === 'Menunggu Verifikasi' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                              'bg-red-50 text-red-700 border-red-200'
+                            }`}>{status}</span>
+                            {isPengurus && p && status === 'Menunggu Verifikasi' && (
+                              <>
+                                <button onClick={() => handleVerifyPayment(r, p, true)} className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-semibold">Terima</button>
+                                <button onClick={() => handleVerifyPayment(r, p, false)} className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-[11px] font-semibold">Tolak</button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="bg-white rounded-xl p-3.5 border border-slate-200/80">
+                      <p className="text-[11px] text-slate-500">Masuk</p>
+                      <p className="text-sm font-extrabold text-emerald-700">{formatRp(financeSummary.masuk)}</p>
+                    </div>
+                    <div className="bg-white rounded-xl p-3.5 border border-slate-200/80">
+                      <p className="text-[11px] text-slate-500">Keluar</p>
+                      <p className="text-sm font-extrabold text-red-600">{formatRp(financeSummary.keluar)}</p>
+                    </div>
+                    <div className="bg-brand-700 text-white rounded-xl p-3.5">
+                      <p className="text-[11px] text-emerald-100">Saldo</p>
+                      <p className="text-sm font-extrabold">{formatRp(financeSummary.saldo)}</p>
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                      <h3 className="font-bold text-sm">Riwayat Transaksi Kas</h3>
+                      {isPengurus && (
+                        <button onClick={() => setModal({ type: 'addTx' })} className="px-3 py-1.5 rounded-lg bg-brand-700 text-white text-xs font-semibold flex items-center gap-1">
+                          <Plus className="w-3.5 h-3.5" /> Catat Kas
+                        </button>
+                      )}
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {transactions.map((t) => (
+                        <div key={t.id} className="p-4 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${t.type === 'masuk' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
+                              {t.type === 'masuk' ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-sm text-slate-900 truncate">{t.description}</p>
+                              <p className="text-[11px] text-slate-500">{formatDate(t.tx_date)} · {t.category}</p>
+                            </div>
+                          </div>
+                          <span className={`font-bold text-sm shrink-0 ${t.type === 'masuk' ? 'text-emerald-700' : 'text-red-600'}`}>
+                            {t.type === 'masuk' ? '+' : '-'}{formatRp(t.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'info' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="grid grid-cols-2 bg-slate-200/70 p-1 rounded-xl flex-1 max-w-xs">
+                  <button onClick={() => setInfoSubTab('pengumuman')} className={`py-2 rounded-lg text-xs font-bold ${infoSubTab === 'pengumuman' ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-600'}`}>
+                    Pengumuman
+                  </button>
+                  <button onClick={() => setInfoSubTab('agenda')} className={`py-2 rounded-lg text-xs font-bold ${infoSubTab === 'agenda' ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-600'}`}>
+                    Agenda & Ronda
+                  </button>
+                </div>
+                {isPengurus && (
+                  <button onClick={() => setModal({ type: 'addInfo' })} className="px-3.5 py-2.5 rounded-xl bg-brand-700 text-white text-xs font-semibold flex items-center gap-1">
+                    <Plus className="w-4 h-4" /> {infoSubTab === 'pengumuman' ? 'Buat' : 'Tambah'}
+                  </button>
+                )}
+              </div>
+
+              {infoSubTab === 'pengumuman' ? (
+                <div className="space-y-3">
+                  {announcements.map((a) => (
+                    <article key={a.id} className={`bg-white rounded-2xl p-4 border shadow-sm ${a.pinned ? 'border-brand-300' : 'border-slate-200/80'}`}>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <div className="flex items-center gap-2">
+                          {a.pinned && <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-700 text-white"><Pin className="w-2.5 h-2.5" /> Disematkan</span>}
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">{a.category}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-400">{formatDate(a.created_at)}</span>
+                      </div>
+                      <h3 className="font-bold text-slate-900">{a.title}</h3>
+                      <p className="text-sm text-slate-600 mt-1">{a.body}</p>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {agendas.map((g) => (
+                    <div key={g.id} className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700">{g.agenda_type}</span>
+                      <h3 className="font-bold text-slate-900 mt-1.5">{g.title}</h3>
+                      <p className="text-xs text-slate-500 mt-1 flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {formatDate(g.agenda_date)} · {g.time_label}</p>
+                      <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1"><MapPin className="w-3.5 h-3.5" /> {g.location}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'layanan' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                  {(['semua', 'Menunggu', 'Diproses', 'Selesai'] as const).map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setLayananFilter(f)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap ${
+                        layananFilter === f ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 border border-slate-200'
+                      }`}
+                    >
+                      {f === 'semua' ? 'Semua' : f}
+                    </button>
+                  ))}
+                </div>
+                <button onClick={() => setModal({ type: 'addComplaint' })} className="shrink-0 px-3.5 py-2 rounded-xl bg-brand-700 text-white text-xs font-semibold flex items-center gap-1">
+                  <Plus className="w-4 h-4" /> Buat Laporan
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {filteredComplaints.map((c) => (
+                  <div key={c.id} className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">{c.category}</span>
+                        <h3 className="font-bold text-sm text-slate-900 mt-1">{c.location}</h3>
+                      </div>
+                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50">{c.status}</span>
+                    </div>
+                    <p className="text-sm text-slate-600 mt-1.5">{c.description}</p>
+                    <p className="text-[11px] text-slate-400 mt-1.5">Pelapor: {c.resident_name} (Rumah {c.house_number})</p>
+                    {c.reply && (
+                      <div className="mt-2.5 p-3 rounded-xl bg-brand-50 text-xs text-brand-900 border border-brand-100">
+                        <strong>Tanggapan Pengurus:</strong> {c.reply}
+                      </div>
+                    )}
+                    {isPengurus && (
+                      <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+                        <button onClick={() => handleUpdateComplaintStatus(c, 'Diproses')} className="px-3 py-1 rounded-lg text-[11px] font-semibold bg-blue-50 text-blue-700">Diproses</button>
+                        <button onClick={() => handleUpdateComplaintStatus(c, 'Selesai')} className="px-3 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 text-emerald-700">Selesai</button>
+                        <button onClick={() => setModal({ type: 'replyComplaint', complaint: c })} className="px-3 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-700">Balas</button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* Mobile Bottom Navigation */}
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200 z-30">
+          <div className="grid grid-cols-5 h-16 max-w-lg mx-auto">
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => setActiveTab(id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 ${active ? 'text-brand-700' : 'text-slate-400'}`}
+                >
+                  <div className={`px-3 py-1 rounded-full ${active ? 'bg-brand-50' : ''}`}>
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <span className="text-[10px] font-semibold">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+
+      {/* Modal Root */}
+      {modal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px]" onClick={() => setModal(null)} />
+          <div className="relative z-10 w-full sm:max-w-lg max-h-[90vh] bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <h2 className="font-bold text-slate-900 text-base">
+                {modal.type === 'sos' && 'Panic Button — Sinyal Darurat'}
+                {modal.type === 'notif' && 'Notifikasi'}
+                {modal.type === 'wargaDetail' && `Detail Rumah ${modal.resident.house_number}`}
+                {modal.type === 'editProfile' && 'Profil Warga Saya'}
+                {modal.type === 'payConfirm' && 'Konfirmasi Transfer Iuran'}
+                {modal.type === 'addTx' && 'Catat Transaksi Kas RT'}
+                {modal.type === 'addInfo' && (infoSubTab === 'pengumuman' ? 'Buat Pengumuman' : 'Tambah Agenda')}
+                {modal.type === 'addComplaint' && 'Buat Laporan Warga'}
+                {modal.type === 'replyComplaint' && 'Balas Laporan Warga'}
+              </h2>
+              <button onClick={() => setModal(null)} className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {modal.type === 'sos' && (
+                <form onSubmit={handleTriggerSos} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { id: 'Keamanan / Maling', icon: ShieldAlert },
+                      { id: 'Kebakaran', icon: Flame },
+                      { id: 'Medis / Ambulans', icon: HeartPulse },
+                      { id: 'Bencana / Banjir', icon: CloudRain }
+                    ].map(({ id, icon: Icon }, i) => (
+                      <label key={id} className="cursor-pointer">
+                        <input type="radio" name="sosType" value={id} defaultChecked={i === 0} className="peer sr-only" />
+                        <div className="p-3 rounded-xl border border-slate-200 peer-checked:border-red-600 peer-checked:bg-red-50 peer-checked:text-red-700 flex items-center gap-2 text-xs font-semibold">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span>{id}</span>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <input name="sosHouse" defaultValue={me.house_number} required placeholder="Nomor rumah" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+                  <input name="sosNote" placeholder="Catatan singkat (opsional)" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm">
+                    Kirim Sinyal Darurat Sekarang
+                  </button>
+                </form>
+              )}
+
+              {modal.type === 'notif' && (
+                <div className="space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="text-xs text-slate-500">{unreadCount} belum dibaca</span>
+                    <button onClick={markAllRead} className="text-xs font-semibold text-brand-700">Tandai semua dibaca</button>
+                  </div>
+                  {notifications.length === 0 ? (
+                    <p className="text-sm text-slate-500 text-center py-6">Tidak ada notifikasi.</p>
+                  ) : notifications.map((n) => (
+                    <button
+                      key={n.id}
+                      onClick={() => { setActiveTab((n.target_tab as TabId) || 'beranda'); setModal(null); }}
+                      className={`w-full text-left p-3.5 rounded-xl border ${n.is_read ? 'bg-white border-slate-100' : 'bg-brand-50/60 border-brand-200'}`}
+                    >
+                      <p className={`text-xs font-bold ${n.notif_type === 'danger' ? 'text-red-700' : 'text-slate-900'}`}>{n.title}</p>
+                      <p className="text-xs text-slate-600 mt-0.5">{n.message}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {modal.type === 'wargaDetail' && (
+                <div className="space-y-3 text-sm">
+                  <p className="font-bold text-base">{modal.resident.full_name} ({modal.resident.house_number})</p>
+                  <div className="bg-slate-50 rounded-xl p-3">
+                    <p className="text-[11px] text-slate-500">Nomor KK</p>
+                    <p className="font-mono font-semibold">{isPengurus ? (modal.resident.kk_number || '-') : maskKK(modal.resident.kk_number)}</p>
+                  </div>
+                  <div className="bg-slate-50 rounded-xl p-3">
+                    <p className="text-[11px] text-slate-500">No. HP / WhatsApp</p>
+                    <p className="font-semibold">{modal.resident.phone || '-'}</p>
+                  </div>
+                  <div className="bg-slate-50 rounded-xl p-3">
+                    <p className="text-[11px] text-slate-500 mb-1">Anggota Keluarga</p>
+                    <p className="text-xs">{modal.resident.family_members.length ? modal.resident.family_members.join(', ') : 'Belum diisi'}</p>
+                  </div>
+                  <div className="bg-slate-50 rounded-xl p-3">
+                    <p className="text-[11px] text-slate-500 mb-1 flex items-center gap-1"><Car className="w-3.5 h-3.5" /> Kendaraan</p>
+                    <p className="text-xs">{modal.resident.vehicles.length ? modal.resident.vehicles.join(', ') : 'Belum diisi'}</p>
+                  </div>
+                  <div className="bg-red-50 rounded-xl p-3 border border-red-100">
+                    <p className="text-[11px] text-red-700">Kontak Darurat</p>
+                    <p className="font-semibold text-xs text-red-900">{modal.resident.emergency_contact || '-'}</p>
+                  </div>
+                </div>
+              )}
+
+              {modal.type === 'editProfile' && (
+                <form onSubmit={handleUpdateProfile} className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    <input name="house_number" defaultValue={me.house_number} required placeholder="No. Rumah" className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                    <input name="full_name" defaultValue={me.full_name} required placeholder="Nama Lengkap" className="col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <input name="kk_number" defaultValue={me.kk_number || ''} placeholder="Nomor KK (16 digit)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input name="phone" defaultValue={me.phone || ''} placeholder="No. HP / WhatsApp" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input name="emergency_contact" defaultValue={me.emergency_contact || ''} placeholder="Kontak Darurat (Nama · No. HP)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input name="family_members" defaultValue={me.family_members.join(', ')} placeholder="Anggota keluarga (pisahkan koma)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input name="vehicles" defaultValue={me.vehicles.join(', ')} placeholder="Kendaraan & plat nomor (pisahkan koma)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Profil</button>
+                </form>
+              )}
+
+              {modal.type === 'payConfirm' && (
+                <form onSubmit={handlePayConfirm} className="space-y-3">
+                  <p className="text-xs text-slate-600">Periode <strong>{periodLabel}</strong> · Tagihan <strong>{formatRp(monthlyFee)}</strong></p>
+                  <select name="method" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                    <option value="BCA">Transfer BCA</option>
+                    <option value="BRI">Transfer BRI</option>
+                    <option value="Mandiri">Transfer Mandiri</option>
+                    <option value="Tunai">Tunai ke Bendahara</option>
+                  </select>
+                  <input name="note" required defaultValue={`a.n. ${me.full_name}`} placeholder="Nama pengirim / catatan" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Kirim Konfirmasi</button>
+                </form>
+              )}
+
+              {modal.type === 'addTx' && (
+                <form onSubmit={handleAddTx} className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <select name="type" className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                      <option value="masuk">Pemasukan</option>
+                      <option value="keluar">Pengeluaran</option>
+                    </select>
+                    <input name="category" required placeholder="Kategori" className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <input name="desc" required placeholder="Keterangan transaksi" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input name="amount" type="number" min={1000} required placeholder="Nominal (Rp)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Transaksi</button>
+                </form>
+              )}
+
+              {modal.type === 'addInfo' && infoSubTab === 'pengumuman' && (
+                <form onSubmit={handleAddInfo} className="space-y-3">
+                  <input name="title" required placeholder="Judul pengumuman" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <select name="category" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                    <option value="Umum">Umum</option>
+                    <option value="Kerja Bakti">Kerja Bakti</option>
+                    <option value="Keamanan">Keamanan</option>
+                    <option value="Keuangan">Keuangan</option>
+                  </select>
+                  <textarea name="body" rows={4} required placeholder="Isi pengumuman..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <label className="flex items-center gap-2 text-xs"><input type="checkbox" name="pinned" /> Sematkan di atas</label>
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Terbitkan</button>
+                </form>
+              )}
+
+              {modal.type === 'addInfo' && infoSubTab === 'agenda' && (
+                <form onSubmit={handleAddInfo} className="space-y-3">
+                  <input name="title" required placeholder="Nama kegiatan" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input name="date" type="date" required className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                    <select name="type" className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                      <option value="Rapat">Rapat</option>
+                      <option value="Gotong Royong">Gotong Royong</option>
+                      <option value="Ronda">Ronda</option>
+                      <option value="Lainnya">Lainnya</option>
+                    </select>
+                  </div>
+                  <input name="time" required placeholder="Waktu (misal: 19.30 WIB)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input name="location" required placeholder="Lokasi" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Agenda</button>
+                </form>
+              )}
+
+              {modal.type === 'addComplaint' && (
+                <form onSubmit={handleAddComplaint} className="space-y-3">
+                  <select name="category" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                    <option value="Lampu Jalan">Lampu Jalan</option>
+                    <option value="Sampah">Sampah / Kebersihan</option>
+                    <option value="Saluran Air">Saluran Air</option>
+                    <option value="Keamanan">Keamanan</option>
+                    <option value="Aspirasi">Aspirasi Lain</option>
+                  </select>
+                  <input name="location" required placeholder="Lokasi" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <textarea name="desc" rows={3} required placeholder="Deskripsi laporan..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Kirim Laporan</button>
+                </form>
+              )}
+
+              {modal.type === 'replyComplaint' && (
+                <form onSubmit={(e) => handleReplyComplaint(e, modal.complaint)} className="space-y-3">
+                  <p className="text-xs text-slate-600"><strong>{modal.complaint.location}:</strong> {modal.complaint.description}</p>
+                  <textarea name="reply" rows={3} required defaultValue={modal.complaint.reply || ''} placeholder="Tulis tanggapan pengurus..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Tanggapan</button>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast */}
+      {toast && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] px-4">
+          <div className={`px-4 py-2.5 rounded-xl text-xs font-semibold text-white shadow-lg ${
+            toast.tone === 'danger' ? 'bg-red-600' :
+            toast.tone === 'success' ? 'bg-brand-700' :
+            toast.tone === 'warning' ? 'bg-amber-600' : 'bg-slate-900'
+          }`}>
+            {toast.msg}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
