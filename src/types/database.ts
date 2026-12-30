@@ -1,12 +1,29 @@
 export type UserRole = 'warga' | 'pengurus';
+export type AccountStatus = 'pending' | 'approved' | 'rejected';
 export type OccupancyStatus = 'Pemilik' | 'Kontrak';
 export type FeeStatus = 'Belum Bayar' | 'Menunggu Verifikasi' | 'Lunas' | 'Ditolak';
 export type ComplaintStatus = 'Menunggu' | 'Diproses' | 'Selesai';
+
+export interface Household {
+  id: string;
+  house_number: string;
+  kk_number: string | null;
+  head_name: string;
+  occupancy_status: OccupancyStatus;
+  phone: string | null;
+  emergency_contact: string | null;
+  family_members: string[];
+  vehicles: string[];
+  join_code: string;
+  created_at?: string;
+}
 
 export interface Profile {
   id: string;
   email: string | null;
   role: UserRole;
+  account_status?: AccountStatus;
+  rejection_reason?: string | null;
   full_name: string;
   house_number: string;
   kk_number: string | null;
@@ -15,11 +32,13 @@ export interface Profile {
   emergency_contact: string | null;
   family_members: string[];
   vehicles: string[];
+  household_id?: string | null;
 }
 
 export interface FeePayment {
   id: string;
   resident_id: string;
+  household_id?: string | null;
   period: string;
   amount: number;
   method: string;
@@ -32,7 +51,7 @@ export interface FeePayment {
 
 export interface FeeRateHistory {
   id: string;
-  effective_from: string; // 'YYYY-MM'
+  effective_from: string;
   amount: number;
   previous_amount: number | null;
   reason: string;

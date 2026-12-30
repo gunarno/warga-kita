@@ -9,6 +9,7 @@ export default function LoginPage() {
   const router = useRouter();
   const supabase = createClient();
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [regMode, setRegMode] = useState<'new_house' | 'join_house'>('new_house');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -17,6 +18,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [houseNumber, setHouseNumber] = useState('');
+  const [kkNumber, setKkNumber] = useState('');
+  const [joinCode, setJoinCode] = useState('');
   const [phone, setPhone] = useState('');
   const [occupancyStatus, setOccupancyStatus] = useState<'Pemilik' | 'Kontrak'>('Pemilik');
 
@@ -40,15 +43,18 @@ export default function LoginPage() {
           password,
           options: {
             data: {
+              register_mode: regMode,
+              join_code: joinCode.trim().toUpperCase(),
               full_name: fullName.trim(),
               house_number: houseNumber.trim().toUpperCase(),
+              kk_number: kkNumber.trim(),
               phone: phone.trim(),
               occupancy_status: occupancyStatus
             }
           }
         });
         if (err) throw err;
-        setInfo('Akun berhasil dibuat. Jika konfirmasi email aktif di Supabase, silakan cek inbox Anda lalu masuk.');
+        setInfo('Pendaftaran berhasil. Akun Anda akan aktif setelah disetujui oleh Pengurus RT (alur lapor RT).');
         setMode('login');
       }
     } catch (err: unknown) {
@@ -104,40 +110,100 @@ export default function LoginPage() {
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {mode === 'register' && (
             <>
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">No. Rumah</label>
-                  <input
-                    required
-                    value={houseNumber}
-                    onChange={(e) => setHouseNumber(e.target.value)}
-                    placeholder="A-01"
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Nama Lengkap (KK)</label>
-                  <input
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Budi Santoso"
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30"
-                  />
-                </div>
+              <div className="grid grid-cols-2 gap-1.5 bg-emerald-50/70 p-1 rounded-xl border border-emerald-100">
+                <button
+                  type="button"
+                  onClick={() => setRegMode('new_house')}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    regMode === 'new_house' ? 'bg-brand-700 text-white shadow-sm' : 'text-brand-800'
+                  }`}
+                >
+                  Rumah Baru
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRegMode('join_house')}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    regMode === 'join_house' ? 'bg-brand-700 text-white shadow-sm' : 'text-brand-800'
+                  }`}
+                >
+                  Gabung Rumah
+                </button>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Status Hunian</label>
-                  <select
-                    value={occupancyStatus}
-                    onChange={(e) => setOccupancyStatus(e.target.value as 'Pemilik' | 'Kontrak')}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
-                  >
-                    <option value="Pemilik">Pemilik</option>
-                    <option value="Kontrak">Kontrak</option>
-                  </select>
+
+              {regMode === 'join_house' ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-700">Kode Gabung Rumah (6 karakter)</label>
+                  <input
+                    required
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                    placeholder="Contoh: A1B2C3"
+                    maxLength={8}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                  />
+                  <p className="text-[11px] text-slate-500">Minta kode ini dari pasangan/anggota keluarga yang sudah terdaftar di rumah Anda.</p>
                 </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">No. Rumah</label>
+                      <input
+                        required
+                        value={houseNumber}
+                        onChange={(e) => setHouseNumber(e.target.value)}
+                        placeholder="A-01"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">No. KK (Opsional)</label>
+                      <input
+                        value={kkNumber}
+                        onChange={(e) => setKkNumber(e.target.value)}
+                        placeholder="16 digit nomor KK"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Status Hunian</label>
+                      <select
+                        value={occupancyStatus}
+                        onChange={(e) => setOccupancyStatus(e.target.value as 'Pemilik' | 'Kontrak')}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                      >
+                        <option value="Pemilik">Pemilik</option>
+                        <option value="Kontrak">Kontrak</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">No. HP</label>
+                      <input
+                        required
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="0812-xxxx-xxxx"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Nama Lengkap</label>
+                <input
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Nama lengkap Anda"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              {regMode === 'join_house' && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">No. HP</label>
                   <input
@@ -145,10 +211,10 @@ export default function LoginPage() {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="0812-xxxx-xxxx"
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
                   />
                 </div>
-              </div>
+              )}
             </>
           )}
 
@@ -160,7 +226,7 @@ export default function LoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="nama@email.com"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
             />
           </div>
 
@@ -173,7 +239,7 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimal 6 karakter"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
             />
           </div>
 

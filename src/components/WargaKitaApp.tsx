@@ -56,6 +56,7 @@ import type {
   EmergencyAlert,
   FeePayment,
   FeeRateHistory,
+  Household,
   NotificationItem,
   Profile,
   Transaction
@@ -66,6 +67,7 @@ type TabId = 'beranda' | 'warga' | 'keuangan' | 'info' | 'layanan';
 interface Props {
   initialUser: Profile;
   initialResidents: Profile[];
+  initialHouseholds: Household[];
   initialPayments: FeePayment[];
   initialRateHistory: FeeRateHistory[];
   initialTransactions: Transaction[];
@@ -88,6 +90,7 @@ const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
 export default function WargaKitaApp({
   initialUser,
   initialResidents,
+  initialHouseholds,
   initialPayments,
   initialRateHistory,
   initialTransactions,
@@ -106,6 +109,7 @@ export default function WargaKitaApp({
 
   const [me, setMe] = useState<Profile>(initialUser);
   const [residents, setResidents] = useState<Profile[]>(initialResidents);
+  const [households] = useState<Household[]>(initialHouseholds);
   const [payments, setPayments] = useState<FeePayment[]>(initialPayments);
   const [rateHistory, setRateHistory] = useState<FeeRateHistory[]>(initialRateHistory);
   const [transactions, setTransactions] = useState<Transaction[]>(initialTransactions);
@@ -138,9 +142,14 @@ export default function WargaKitaApp({
     | { type: 'addInfo' }
     | { type: 'addComplaint' }
     | { type: 'replyComplaint'; complaint: Complaint }
+    | { type: 'rejectResident'; resident: Profile }
   >(null);
 
   const isPengurus = me.role === 'pengurus';
+  const myHousehold = useMemo(
+    () => households.find((h) => h.id === me.household_id || h.house_number.toUpperCase() === me.house_number.toUpperCase()) || null,
+    [households, me.household_id, me.house_number]
+  );
 
   function showToast(msg: string, tone: 'dark' | 'success' | 'danger' | 'warning' = 'dark') {
     setToast({ msg, tone });
@@ -211,12 +220,16 @@ export default function WargaKitaApp({
     [period, rateHistory, fallbackFee]
   );
 
-  // Lookup pembayaran terbaru per (resident_id, period)
+  // Lookup pembayaran terbaru per (household_id || resident_id, period)
   const paymentLookup = useMemo(() => {
     const map = new Map<string, FeePayment>();
     for (const p of payments) {
-      const key = `${p.resident_id}:${p.period}`;
-      if (!map.has(key)) map.set(key, p);
+      const rKey = `${p.resident_id}:${p.period}`;
+      if (!map.has(rKey)) map.set(rKey, p);
+      if (p.household_id) {
+        const hKey = `h:${p.household_id}:${p.period}`;
+        if (!map.has(hKey)) map.set(hKey, p);
+      }
     }
     return map;
   }, [payments]);
@@ -360,6 +373,7 @@ export default function WargaKitaApp({
 
     const rows = selectedPayPeriods.map((per) => ({
       resident_id: me.id,
+      household_id: myHousehold?.id || null,
       period: per,
       amount: getFeeForPeriod(per, rateHistory, fallbackFee),
       method,
@@ -615,7 +629,66 @@ export default function WargaKitaApp({
     }
   }
 
-  const filteredResidents = residents.filter((r) => {
+  const pendingResidents = useMemo(
+    () => residents.filter((r) => r.account_status === 'pending'),
+    [residents]
+  );
+
+  const approvedResidents = useMemo(
+    () => residents.filter((r) => r.account_status !== 'pending' && r.account_status !== 'rejected'),
+    [residents]
+  );
+
+  async function handleApproveResident(r: Profile) {
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        account_status: 'approved',
+        rejection_reason: null,
+        approved_by: me.id,
+        approved_at: new Date().toISOString()
+      })
+      .eq('id', r.id);
+
+    if (error) {
+      showToast('Gagal menyetujui akun warga.', 'danger');
+      return;
+    }
+
+    setResidents((prev) =>
+      prev.map((x) => (x.id === r.id ? { ...x, account_status: 'approved', rejection_reason: null } : x))
+    );
+    await pushNotification(
+      'Akun Warga Disetujui',
+      `Selamat datang ${r.full_name} (${r.house_number}), akses Warga Kita Anda sudah aktif.`,
+      'beranda',
+      'brand',
+      r.id
+    );
+    showToast(`${r.full_name} (${r.house_number}) disetujui`, 'success');
+  }
+
+  async function handleRejectResident(e: React.FormEvent<HTMLFormElement>, r: Profile) {
+    e.preventDefault();
+    const reason = String(new FormData(e.currentTarget).get('reason') || '').trim();
+    const { error } = await supabase.rpc('reject_pending_resident', {
+      p_profile_id: r.id,
+      p_reason: reason || null
+    });
+
+    if (error) {
+      showToast('Gagal menolak pendaftaran. Pastikan migrasi v3+v4 sudah dijalankan.', 'danger');
+      return;
+    }
+
+    setResidents((prev) =>
+      prev.map((x) => (x.id === r.id ? { ...x, account_status: 'rejected', rejection_reason: reason || null } : x))
+    );
+    setModal(null);
+    showToast(`Pendaftaran ${r.full_name} ditolak`, 'warning');
+  }
+
+  const filteredResidents = approvedResidents.filter((r) => {
     const q = wargaSearch.trim().toLowerCase();
     const okStatus = wargaFilter === 'semua' || r.occupancy_status === wargaFilter;
     const okQuery =
@@ -675,6 +748,11 @@ export default function WargaKitaApp({
                 {id === 'keuangan' && isPengurus && totalPendingVerif > 0 && (
                   <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">
                     {totalPendingVerif}
+                  </span>
+                )}
+                {id === 'warga' && isPengurus && pendingResidents.length > 0 && (
+                  <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">
+                    {pendingResidents.length}
                   </span>
                 )}
               </button>
@@ -875,6 +953,40 @@ export default function WargaKitaApp({
 
           {activeTab === 'warga' && (
             <div className="space-y-4">
+              {isPengurus && pendingResidents.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-sm text-amber-900 flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-600" />
+                      Menunggu Persetujuan Pengurus RT ({pendingResidents.length})
+                    </h3>
+                  </div>
+                  <div className="space-y-2.5">
+                    {pendingResidents.map((r) => (
+                      <div key={r.id} className="bg-white rounded-xl p-3.5 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-bold text-sm text-slate-900 truncate">{r.full_name} · Rumah {r.house_number}</p>
+                          <p className="text-[11px] text-slate-500 truncate">{r.email || '-'} · {r.phone || '-'} · {r.occupancy_status}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            onClick={() => handleApproveResident(r)}
+                            className="px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold"
+                          >
+                            Setujui
+                          </button>
+                          <button
+                            onClick={() => setModal({ type: 'rejectResident', resident: r })}
+                            className="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold"
+                          >
+                            Tolak
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1267,6 +1379,7 @@ export default function WargaKitaApp({
                 {modal.type === 'addInfo' && (infoSubTab === 'pengumuman' ? 'Buat Pengumuman' : 'Tambah Agenda')}
                 {modal.type === 'addComplaint' && 'Buat Laporan Warga'}
                 {modal.type === 'replyComplaint' && 'Balas Laporan Warga'}
+                {modal.type === 'rejectResident' && 'Tolak Pendaftaran Warga'}
               </h2>
               <button onClick={() => setModal(null)} className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center">
                 <X className="w-5 h-5" />
@@ -1349,6 +1462,25 @@ export default function WargaKitaApp({
 
               {modal.type === 'editProfile' && (
                 <form onSubmit={handleUpdateProfile} className="space-y-3">
+                  {myHousehold?.join_code && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-semibold text-emerald-800">Kode Gabung Rumah {myHousehold.house_number}</p>
+                        <p className="text-base font-mono font-extrabold text-brand-800 tracking-wider">{myHousehold.join_code}</p>
+                        <p className="text-[10px] text-emerald-700">Bagikan kode ini ke pasangan/keluarga agar bisa daftar akun sendiri di rumah yang sama.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(myHousehold.join_code);
+                          showToast('Kode Gabung Rumah disalin!', 'success');
+                        }}
+                        className="shrink-0 px-3 py-1.5 rounded-lg bg-brand-700 text-white text-[11px] font-bold"
+                      >
+                        Salin
+                      </button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-3 gap-2">
                     <input name="house_number" defaultValue={me.house_number} required placeholder="No. Rumah" className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                     <input name="full_name" defaultValue={me.full_name} required placeholder="Nama Lengkap" className="col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
@@ -1518,6 +1650,24 @@ export default function WargaKitaApp({
                   <p className="text-xs text-slate-600"><strong>{modal.complaint.location}:</strong> {modal.complaint.description}</p>
                   <textarea name="reply" rows={3} required defaultValue={modal.complaint.reply || ''} placeholder="Tulis tanggapan pengurus..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Tanggapan</button>
+                </form>
+              )}
+
+              {modal.type === 'rejectResident' && (
+                <form onSubmit={(e) => handleRejectResident(e, modal.resident)} className="space-y-3">
+                  <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-800">
+                    Tolak akses untuk <strong>{modal.resident.full_name}</strong> (Rumah {modal.resident.house_number})?
+                    Jika tidak ada anggota lain di rumah tersebut, nomor rumah akan otomatis dilepas kembali.
+                  </div>
+                  <textarea
+                    name="reason"
+                    rows={3}
+                    placeholder="Alasan penolakan (opsional, akan terlihat oleh pendaftar)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm">
+                    Konfirmasi Tolak Pendaftaran
+                  </button>
                 </form>
               )}
             </div>
