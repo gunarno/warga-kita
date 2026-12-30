@@ -30,6 +30,17 @@ export interface FeePayment {
   created_at: string;
 }
 
+export interface FeeRateHistory {
+  id: string;
+  effective_from: string; // 'YYYY-MM'
+  amount: number;
+  previous_amount: number | null;
+  reason: string;
+  changed_by: string | null;
+  changed_by_name: string;
+  created_at: string;
+}
+
 export interface Transaction {
   id: string;
   tx_date: string;

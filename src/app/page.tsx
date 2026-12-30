@@ -22,6 +22,7 @@ export default async function HomePage() {
     profileRes,
     residentsRes,
     paymentsRes,
+    rateHistoryRes,
     txRes,
     annRes,
     agendaRes,
@@ -31,7 +32,8 @@ export default async function HomePage() {
   ] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).single(),
     supabase.from('profiles').select('*').order('house_number', { ascending: true }),
-    supabase.from('fee_payments').select('*').eq('period', period).order('created_at', { ascending: false }),
+    supabase.from('fee_payments').select('*').order('created_at', { ascending: false }),
+    supabase.from('fee_rate_history').select('*').order('effective_from', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('transactions').select('*').order('tx_date', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('announcements').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('agendas').select('*').order('agenda_date', { ascending: true }),
@@ -59,6 +61,7 @@ export default async function HomePage() {
       initialUser={currentUser}
       initialResidents={residentsRes.data || []}
       initialPayments={paymentsRes.data || []}
+      initialRateHistory={rateHistoryRes.data || []}
       initialTransactions={txRes.data || []}
       initialAnnouncements={annRes.data || []}
       initialAgendas={agendaRes.data || []}

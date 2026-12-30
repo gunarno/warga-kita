@@ -30,15 +30,23 @@ import {
   ShieldAlert,
   Flame,
   HeartPulse,
-  CloudRain
+  CloudRain,
+  ChevronLeft,
+  ChevronRight,
+  History,
+  Settings2,
+  AlertCircle
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import {
-  currentPeriodLabel,
   formatDate,
+  formatPeriod,
   formatRp,
   formatTime,
-  maskKK
+  getFeeForPeriod,
+  listPeriodsBetween,
+  maskKK,
+  shiftPeriod
 } from '@/lib/format';
 import type {
   Agenda,
@@ -47,6 +55,7 @@ import type {
   ComplaintStatus,
   EmergencyAlert,
   FeePayment,
+  FeeRateHistory,
   NotificationItem,
   Profile,
   Transaction
@@ -58,6 +67,7 @@ interface Props {
   initialUser: Profile;
   initialResidents: Profile[];
   initialPayments: FeePayment[];
+  initialRateHistory: FeeRateHistory[];
   initialTransactions: Transaction[];
   initialAnnouncements: Announcement[];
   initialAgendas: Agenda[];
@@ -79,6 +89,7 @@ export default function WargaKitaApp({
   initialUser,
   initialResidents,
   initialPayments,
+  initialRateHistory,
   initialTransactions,
   initialAnnouncements,
   initialAgendas,
@@ -90,13 +101,13 @@ export default function WargaKitaApp({
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const rtName = process.env.NEXT_PUBLIC_RT_NAME || 'RT 04 / RW 02 · Griya Asri';
-  const monthlyFee = Number(process.env.NEXT_PUBLIC_MONTHLY_FEE || 100000);
+  const fallbackFee = Number(process.env.NEXT_PUBLIC_MONTHLY_FEE || 100000);
   const bankInfo = process.env.NEXT_PUBLIC_BANK_INFO || 'BCA 123-456-7890 a.n. Kas RT 04 Griya Asri';
-  const periodLabel = currentPeriodLabel();
 
   const [me, setMe] = useState<Profile>(initialUser);
   const [residents, setResidents] = useState<Profile[]>(initialResidents);
   const [payments, setPayments] = useState<FeePayment[]>(initialPayments);
+  const [rateHistory, setRateHistory] = useState<FeeRateHistory[]>(initialRateHistory);
   const [transactions, setTransactions] = useState<Transaction[]>(initialTransactions);
   const [announcements, setAnnouncements] = useState<Announcement[]>(initialAnnouncements);
   const [agendas, setAgendas] = useState<Agenda[]>(initialAgendas);
@@ -105,11 +116,13 @@ export default function WargaKitaApp({
   const [activeEmergency, setActiveEmergency] = useState<EmergencyAlert | null>(initialEmergency);
 
   const [activeTab, setActiveTab] = useState<TabId>('beranda');
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(period);
   const [keuanganSubTab, setKeuanganSubTab] = useState<'iuran' | 'kas'>('iuran');
   const [infoSubTab, setInfoSubTab] = useState<'pengumuman' | 'agenda'>('pengumuman');
   const [wargaFilter, setWargaFilter] = useState<'semua' | 'Pemilik' | 'Kontrak'>('semua');
   const [wargaSearch, setWargaSearch] = useState('');
   const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
+  const [selectedPayPeriods, setSelectedPayPeriods] = useState<string[]>([period]);
 
   const [toast, setToast] = useState<{ msg: string; tone: 'dark' | 'success' | 'danger' | 'warning' } | null>(null);
   const [modal, setModal] = useState<
@@ -119,6 +132,8 @@ export default function WargaKitaApp({
     | { type: 'wargaDetail'; resident: Profile }
     | { type: 'editProfile' }
     | { type: 'payConfirm' }
+    | { type: 'updateRate' }
+    | { type: 'rateHistory' }
     | { type: 'addTx' }
     | { type: 'addInfo' }
     | { type: 'addComplaint' }
@@ -174,26 +189,72 @@ export default function WargaKitaApp({
     return { masuk, keluar, saldo: masuk - keluar };
   }, [transactions]);
 
-  const latestPaymentByResident = useMemo(() => {
+  // Mulai periode tagihan diambil dari effective_from paling awal pada riwayat tarif (atau bulan berjalan)
+  const billingStartPeriod = useMemo(() => {
+    if (rateHistory.length === 0) return period;
+    const sorted = [...rateHistory].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+    return sorted[0].effective_from <= period ? sorted[0].effective_from : period;
+  }, [rateHistory, period]);
+
+  const activePeriodsUpToNow = useMemo(
+    () => listPeriodsBetween(billingStartPeriod, period),
+    [billingStartPeriod, period]
+  );
+
+  const selectedPeriodFee = useMemo(
+    () => getFeeForPeriod(selectedPeriod, rateHistory, fallbackFee),
+    [selectedPeriod, rateHistory, fallbackFee]
+  );
+
+  const currentMonthFee = useMemo(
+    () => getFeeForPeriod(period, rateHistory, fallbackFee),
+    [period, rateHistory, fallbackFee]
+  );
+
+  // Lookup pembayaran terbaru per (resident_id, period)
+  const paymentLookup = useMemo(() => {
     const map = new Map<string, FeePayment>();
     for (const p of payments) {
-      if (!map.has(p.resident_id)) map.set(p.resident_id, p);
+      const key = `${p.resident_id}:${p.period}`;
+      if (!map.has(key)) map.set(key, p);
     }
     return map;
   }, [payments]);
 
-  const feeCounts = useMemo(() => {
+  // Hitung tunggakan per warga (bulan s.d. bulan berjalan yang belum 'Lunas')
+  const arrearsByResident = useMemo(() => {
+    const map = new Map<string, { periods: string[]; total: number }>();
+    for (const r of residents) {
+      const unpaid: string[] = [];
+      let total = 0;
+      for (const per of activePeriodsUpToNow) {
+        const pay = paymentLookup.get(`${r.id}:${per}`);
+        if (pay?.status !== 'Lunas') {
+          unpaid.push(per);
+          total += getFeeForPeriod(per, rateHistory, fallbackFee);
+        }
+      }
+      map.set(r.id, { periods: unpaid, total });
+    }
+    return map;
+  }, [residents, activePeriodsUpToNow, paymentLookup, rateHistory, fallbackFee]);
+
+  const totalPendingVerif = useMemo(() => {
+    return payments.filter((p) => p.status === 'Menunggu Verifikasi').length;
+  }, [payments]);
+
+  const feeCountsSelected = useMemo(() => {
     let lunas = 0;
     let verif = 0;
     let belum = 0;
     for (const r of residents) {
-      const p = latestPaymentByResident.get(r.id);
+      const p = paymentLookup.get(`${r.id}:${selectedPeriod}`);
       if (p?.status === 'Lunas') lunas++;
       else if (p?.status === 'Menunggu Verifikasi') verif++;
       else belum++;
     }
     return { lunas, verif, belum };
-  }, [residents, latestPaymentByResident]);
+  }, [residents, paymentLookup, selectedPeriod]);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -273,34 +334,55 @@ export default function WargaKitaApp({
     showToast('Status darurat ditandai aman', 'success');
   }
 
+  function openPayConfirmModal() {
+    const myArrears = arrearsByResident.get(me.id)?.periods || [];
+    const candidates = myArrears.filter((per) => {
+      const p = paymentLookup.get(`${me.id}:${per}`);
+      return !p || p.status === 'Ditolak' || p.status === 'Belum Bayar';
+    });
+    if (candidates.length > 0) {
+      setSelectedPayPeriods(candidates);
+    } else {
+      setSelectedPayPeriods([selectedPeriod]);
+    }
+    setModal({ type: 'payConfirm' });
+  }
+
   async function handlePayConfirm(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (selectedPayPeriods.length === 0) {
+      showToast('Pilih minimal 1 bulan pembayaran.', 'warning');
+      return;
+    }
     const fd = new FormData(e.currentTarget);
     const method = String(fd.get('method'));
     const note = String(fd.get('note') || '').trim();
-    const { data, error } = await supabase
-      .from('fee_payments')
-      .insert({
-        resident_id: me.id,
-        period,
-        amount: monthlyFee,
-        method,
-        note,
-        status: 'Menunggu Verifikasi'
-      })
-      .select()
-      .single();
+
+    const rows = selectedPayPeriods.map((per) => ({
+      resident_id: me.id,
+      period: per,
+      amount: getFeeForPeriod(per, rateHistory, fallbackFee),
+      method,
+      note: selectedPayPeriods.length > 1 ? `${note} (Rapel ${selectedPayPeriods.length} bln)` : note,
+      status: 'Menunggu Verifikasi'
+    }));
+
+    const { data, error } = await supabase.from('fee_payments').insert(rows).select();
     if (error) return showToast('Gagal mengirim konfirmasi.', 'danger');
-    setPayments((prev) => [data as FeePayment, ...prev]);
+
+    const inserted = (data || []) as FeePayment[];
+    setPayments((prev) => [...inserted, ...prev]);
+
+    const labelList = selectedPayPeriods.map((p) => formatPeriod(p)).join(', ');
     await pushNotification(
       'Konfirmasi Iuran Masuk',
-      `${me.full_name} (${me.house_number}) mengirim konfirmasi ${method} · ${note}.`,
+      `${me.full_name} (${me.house_number}) konfirmasi ${selectedPayPeriods.length} bulan (${labelList}) via ${method}.`,
       'keuangan',
       'warning',
       null
     );
     setModal(null);
-    showToast('Konfirmasi dikirim ke bendahara', 'success');
+    showToast(`Konfirmasi ${selectedPayPeriods.length} bulan dikirim ke bendahara`, 'success');
   }
 
   async function handleVerifyPayment(resident: Profile, payment: FeePayment, approve: boolean) {
@@ -320,7 +402,7 @@ export default function WargaKitaApp({
           tx_date: new Date().toISOString().slice(0, 10),
           type: 'masuk',
           category: 'Iuran Warga',
-          description: `Iuran ${periodLabel} — ${resident.full_name} (${resident.house_number})`,
+          description: `Iuran ${formatPeriod(payment.period)} — ${resident.full_name} (${resident.house_number})`,
           amount: payment.amount,
           created_by: me.id
         })
@@ -329,22 +411,72 @@ export default function WargaKitaApp({
       if (tx) setTransactions((prev) => [tx as Transaction, ...prev]);
       await pushNotification(
         'Iuran Diverifikasi',
-        `Pembayaran iuran ${resident.full_name} (${resident.house_number}) LUNAS.`,
+        `Pembayaran iuran ${formatPeriod(payment.period)} (${resident.house_number}) LUNAS.`,
         'keuangan',
         'brand',
         resident.id
       );
-      showToast(`Iuran ${resident.house_number} diterima`, 'success');
+      showToast(`Iuran ${resident.house_number} (${formatPeriod(payment.period)}) diterima`, 'success');
     } else {
       await pushNotification(
         'Verifikasi Ditolak',
-        `Mohon periksa kembali konfirmasi iuran ${resident.house_number}.`,
+        `Mohon periksa kembali konfirmasi iuran ${formatPeriod(payment.period)} (${resident.house_number}).`,
         'keuangan',
         'warning',
         resident.id
       );
       showToast(`Verifikasi ${resident.house_number} ditolak`, 'warning');
     }
+  }
+
+  async function handleUpdateFeeRate(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const amount = Number(fd.get('amount'));
+    const effective_from = String(fd.get('effective_from')).trim();
+    const reason = String(fd.get('reason')).trim();
+    const prevAmount = getFeeForPeriod(effective_from, rateHistory, fallbackFee);
+
+    if (!amount || amount <= 0 || !effective_from || !reason) {
+      showToast('Lengkapi semua kolom perubahan tarif.', 'warning');
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('fee_rate_history')
+      .insert({
+        effective_from,
+        amount,
+        previous_amount: prevAmount,
+        reason,
+        changed_by: me.id,
+        changed_by_name: me.full_name
+      })
+      .select()
+      .single();
+
+    if (error) {
+      showToast('Gagal menyimpan tarif baru. Pastikan migrasi SQL v2 sudah dijalankan.', 'danger');
+      return;
+    }
+
+    setRateHistory((prev) =>
+      [data as FeeRateHistory, ...prev].sort((a, b) => {
+        if (a.effective_from !== b.effective_from) return b.effective_from.localeCompare(a.effective_from);
+        return b.created_at.localeCompare(a.created_at);
+      })
+    );
+
+    await pushNotification(
+      'Perubahan Nilai Iuran RT',
+      `Mulai ${formatPeriod(effective_from)}, iuran rutin berubah dari ${formatRp(prevAmount)} menjadi ${formatRp(amount)}. Alasan: ${reason}.`,
+      'keuangan',
+      'info',
+      null
+    );
+
+    setModal(null);
+    showToast(`Tarif iuran diperbarui mulai ${formatPeriod(effective_from)}`, 'success');
   }
 
   async function handleAddTx(e: React.FormEvent<HTMLFormElement>) {
@@ -495,8 +627,23 @@ export default function WargaKitaApp({
   });
 
   const filteredComplaints = complaints.filter((c) => layananFilter === 'semua' || c.status === layananFilter);
-  const myPayment = latestPaymentByResident.get(me.id);
-  const pctLunas = residents.length ? Math.round((feeCounts.lunas / residents.length) * 100) : 0;
+  const myPaymentThisMonth = paymentLookup.get(`${me.id}:${period}`);
+  const myArrears = arrearsByResident.get(me.id) || { periods: [], total: 0 };
+  const pctLunas = residents.length ? Math.round((feeCountsSelected.lunas / residents.length) * 100) : 0;
+
+  // Periode yang bisa dicentang saat konfirmasi transfer rapel
+  const payablePeriodOptions = useMemo(() => {
+    const set = new Set<string>([...activePeriodsUpToNow, selectedPeriod, shiftPeriod(period, 1)]);
+    return Array.from(set).sort().filter((per) => {
+      const p = paymentLookup.get(`${me.id}:${per}`);
+      return p?.status !== 'Lunas';
+    });
+  }, [activePeriodsUpToNow, selectedPeriod, period, paymentLookup, me.id]);
+
+  const totalSelectedPayAmount = useMemo(
+    () => selectedPayPeriods.reduce((s, per) => s + getFeeForPeriod(per, rateHistory, fallbackFee), 0),
+    [selectedPayPeriods, rateHistory, fallbackFee]
+  );
 
   return (
     <div className="flex min-h-screen bg-slate-100/80">
@@ -525,9 +672,9 @@ export default function WargaKitaApp({
               >
                 <Icon className="w-4 h-4" />
                 <span>{label}</span>
-                {id === 'keuangan' && isPengurus && feeCounts.verif > 0 && (
+                {id === 'keuangan' && isPengurus && totalPendingVerif > 0 && (
                   <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">
-                    {feeCounts.verif}
+                    {totalPendingVerif}
                   </span>
                 )}
               </button>
@@ -642,8 +789,10 @@ export default function WargaKitaApp({
                 <h2 className="text-xl font-bold leading-snug">Halo, {me.full_name.split(' ')[0]}!</h2>
                 <p className="text-xs text-emerald-100 mt-1">
                   {isPengurus
-                    ? `${feeCounts.verif} konfirmasi iuran menunggu verifikasi.`
-                    : `Status iuran ${periodLabel}: ${myPayment?.status || 'Belum Bayar'}.`}
+                    ? `${totalPendingVerif} konfirmasi iuran menunggu verifikasi · Tarif aktif: ${formatRp(currentMonthFee)}/bln.`
+                    : myArrears.periods.length > 0
+                      ? `Tunggakan Anda: ${myArrears.periods.length} bulan (${formatRp(myArrears.total)}).`
+                      : `Iuran ${formatPeriod(period)} sudah Lunas (${myPaymentThisMonth?.status || 'Lunas'}).`}
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
                   <button onClick={() => { setActiveTab('keuangan'); setKeuanganSubTab('iuran'); }} className="bg-white/15 hover:bg-white/25 rounded-xl py-2.5 px-3 flex items-center gap-2 text-xs font-semibold">
@@ -671,10 +820,10 @@ export default function WargaKitaApp({
                 </div>
                 <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-medium text-slate-500">Iuran Lunas</span>
+                    <span className="text-xs font-medium text-slate-500">Iuran {formatPeriod(selectedPeriod).split(' ')[0]}</span>
                     <CheckCircle2 className="w-4 h-4 text-blue-600" />
                   </div>
-                  <p className="text-lg font-extrabold text-slate-900">{feeCounts.lunas}/{residents.length} KK</p>
+                  <p className="text-lg font-extrabold text-slate-900">{feeCountsSelected.lunas}/{residents.length} KK</p>
                   <div className="mt-1.5 h-1.5 rounded-full bg-slate-100 overflow-hidden">
                     <div className="h-full bg-brand-600 rounded-full" style={{ width: `${pctLunas}%` }} />
                   </div>
@@ -791,7 +940,7 @@ export default function WargaKitaApp({
                   onClick={() => setKeuanganSubTab('iuran')}
                   className={`py-2 rounded-lg text-xs font-bold ${keuanganSubTab === 'iuran' ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-600'}`}
                 >
-                  Iuran Warga ({feeCounts.lunas}/{residents.length})
+                  Iuran & Tunggakan
                 </button>
                 <button
                   onClick={() => setKeuanganSubTab('kas')}
@@ -803,37 +952,95 @@ export default function WargaKitaApp({
 
               {keuanganSubTab === 'iuran' ? (
                 <>
+                  {/* Pengaturan Tarif & Riwayat Perubahan */}
                   <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <p className="text-[11px] font-semibold text-slate-500 uppercase">Transfer Manual</p>
                       <p className="font-bold text-slate-900 text-sm">{bankInfo}</p>
-                      <p className="text-xs text-slate-500">Iuran rutin: {formatRp(monthlyFee)} / bulan / KK</p>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Tarif {formatPeriod(selectedPeriod)}: <strong className="text-brand-700">{formatRp(selectedPeriodFee)}</strong> / bulan / KK
+                      </p>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        onClick={() => setModal({ type: 'rateHistory' })}
+                        className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <History className="w-3.5 h-3.5" /> Riwayat Tarif
+                      </button>
+                      {isPengurus && (
+                        <button
+                          onClick={() => setModal({ type: 'updateRate' })}
+                          className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1"
+                        >
+                          <Settings2 className="w-3.5 h-3.5" /> Ubah Tarif
+                        </button>
+                      )}
                       <button
                         onClick={() => {
                           navigator.clipboard?.writeText(bankInfo);
                           showToast('Info rekening disalin!', 'success');
                         }}
-                        className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1"
+                        className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1"
                       >
                         <Copy className="w-3.5 h-3.5" /> Salin
                       </button>
-                      {(!myPayment || myPayment.status === 'Ditolak' || myPayment.status === 'Belum Bayar') && (
-                        <button
-                          onClick={() => setModal({ type: 'payConfirm' })}
-                          className="px-3.5 py-2 rounded-xl bg-brand-700 text-white text-xs font-semibold"
-                        >
-                          Konfirmasi Transfer
-                        </button>
-                      )}
                     </div>
                   </div>
 
+                  {/* Ringkasan Tunggakan Saya (untuk Warga) */}
+                  {myArrears.periods.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold text-sm text-amber-900">
+                            Anda memiliki {myArrears.periods.length} bulan belum lunas ({formatRp(myArrears.total)})
+                          </p>
+                          <p className="text-xs text-amber-800 mt-0.5">
+                            Periode: {myArrears.periods.map((p) => formatPeriod(p)).join(', ')}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        onClick={openPayConfirmModal}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold"
+                      >
+                        Bayar / Rapel Iuran
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Pemilih Bulan / Periode */}
+                  <div className="bg-white rounded-2xl px-4 py-3 border border-slate-200/80 shadow-sm flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => setSelectedPeriod((p) => shiftPeriod(p, -1))}
+                      className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700"
+                      aria-label="Bulan sebelumnya"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <div className="text-center">
+                      <p className="font-bold text-sm text-slate-900">{formatPeriod(selectedPeriod)}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {feeCountsSelected.lunas} lunas · {feeCountsSelected.verif} cek · {feeCountsSelected.belum} belum
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => setSelectedPeriod((p) => shiftPeriod(p, 1))}
+                      className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700"
+                      aria-label="Bulan berikutnya"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Daftar Iuran Seluruh Warga */}
                   <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm divide-y divide-slate-100 overflow-hidden">
                     {residents.map((r) => {
-                      const p = latestPaymentByResident.get(r.id);
+                      const p = paymentLookup.get(`${r.id}:${selectedPeriod}`);
                       const status = p?.status || 'Belum Bayar';
+                      const arr = arrearsByResident.get(r.id) || { periods: [], total: 0 };
                       return (
                         <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                           <div className="flex items-center gap-3 min-w-0">
@@ -842,7 +1049,14 @@ export default function WargaKitaApp({
                             </div>
                             <div className="min-w-0">
                               <p className="font-semibold text-sm text-slate-900 truncate">{r.full_name}</p>
-                              <p className="text-[11px] text-slate-500 truncate">{p ? `${p.method} · ${p.note || ''}` : 'Belum ada konfirmasi'}</p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {p ? `${p.method} · ${p.note || ''} (${formatRp(p.amount)})` : 'Belum ada konfirmasi bulan ini'}
+                              </p>
+                              {arr.periods.length > 0 && (
+                                <p className="text-[11px] font-semibold text-red-600 mt-0.5">
+                                  Tunggak {arr.periods.length} bln · {formatRp(arr.total)}
+                                </p>
+                              )}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0 justify-end">
@@ -1046,7 +1260,9 @@ export default function WargaKitaApp({
                 {modal.type === 'notif' && 'Notifikasi'}
                 {modal.type === 'wargaDetail' && `Detail Rumah ${modal.resident.house_number}`}
                 {modal.type === 'editProfile' && 'Profil Warga Saya'}
-                {modal.type === 'payConfirm' && 'Konfirmasi Transfer Iuran'}
+                {modal.type === 'payConfirm' && 'Konfirmasi Transfer Iuran (Rapel)'}
+                {modal.type === 'updateRate' && 'Ubah Tarif Iuran Bulanan'}
+                {modal.type === 'rateHistory' && 'Riwayat Perubahan Tarif Iuran'}
                 {modal.type === 'addTx' && 'Catat Transaksi Kas RT'}
                 {modal.type === 'addInfo' && (infoSubTab === 'pengumuman' ? 'Buat Pengumuman' : 'Tambah Agenda')}
                 {modal.type === 'addComplaint' && 'Buat Laporan Warga'}
@@ -1148,7 +1364,35 @@ export default function WargaKitaApp({
 
               {modal.type === 'payConfirm' && (
                 <form onSubmit={handlePayConfirm} className="space-y-3">
-                  <p className="text-xs text-slate-600">Periode <strong>{periodLabel}</strong> · Tagihan <strong>{formatRp(monthlyFee)}</strong></p>
+                  <div>
+                    <p className="text-xs font-bold text-slate-700 mb-2">Pilih Bulan yang Dibayar:</p>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {payablePeriodOptions.map((per) => {
+                        const checked = selectedPayPeriods.includes(per);
+                        const amt = getFeeForPeriod(per, rateHistory, fallbackFee);
+                        return (
+                          <label key={per} className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer text-xs ${checked ? 'bg-brand-50 border-brand-300' : 'bg-white border-slate-200'}`}>
+                            <span className="flex items-center gap-2 font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) setSelectedPayPeriods((prev) => [...prev, per].sort());
+                                  else setSelectedPayPeriods((prev) => prev.filter((x) => x !== per));
+                                }}
+                              />
+                              {formatPeriod(per)}
+                            </span>
+                            <span className="font-bold text-slate-800">{formatRp(amt)}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="bg-slate-50 rounded-xl p-3 flex items-center justify-between text-xs">
+                    <span className="text-slate-600">Total Transfer ({selectedPayPeriods.length} bln)</span>
+                    <span className="font-extrabold text-brand-700 text-sm">{formatRp(totalSelectedPayAmount)}</span>
+                  </div>
                   <select name="method" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
                     <option value="BCA">Transfer BCA</option>
                     <option value="BRI">Transfer BRI</option>
@@ -1156,8 +1400,54 @@ export default function WargaKitaApp({
                     <option value="Tunai">Tunai ke Bendahara</option>
                   </select>
                   <input name="note" required defaultValue={`a.n. ${me.full_name}`} placeholder="Nama pengirim / catatan" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Kirim Konfirmasi</button>
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">
+                    Kirim Konfirmasi Pembayaran
+                  </button>
                 </form>
+              )}
+
+              {modal.type === 'updateRate' && (
+                <form onSubmit={handleUpdateFeeRate} className="space-y-3">
+                  <div className="bg-slate-50 rounded-xl p-3 text-xs text-slate-600">
+                    Tarif bulan ini ({formatPeriod(period)}): <strong className="text-slate-900">{formatRp(currentMonthFee)}</strong>.
+                    Perubahan hanya berlaku mulai bulan efektif yang Anda pilih — bulan sebelumnya tetap memakai tarif lama.
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Berlaku Mulai Bulan</label>
+                    <input name="effective_from" type="month" required defaultValue={shiftPeriod(period, 1)} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Nominal Iuran Baru (Rp)</label>
+                    <input name="amount" type="number" min={1000} step={1000} required placeholder="Contoh: 120000" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Alasan / Dasar Perubahan (Wajib Tercatat)</label>
+                    <textarea name="reason" rows={2} required placeholder="Contoh: Kesepakatan rapat warga 10 Jan 2027 untuk kenaikan biaya sampah" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm">
+                    Simpan & Umumkan ke Warga
+                  </button>
+                </form>
+              )}
+
+              {modal.type === 'rateHistory' && (
+                <div className="space-y-2.5">
+                  {rateHistory.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-4">Belum ada riwayat perubahan. Tarif aktif saat ini: {formatRp(fallbackFee)}.</p>
+                  ) : rateHistory.map((h) => (
+                    <div key={h.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-bold text-brand-700">Berlaku mulai {formatPeriod(h.effective_from)}</span>
+                        <span className="text-[10px] text-slate-400">{formatDate(h.created_at)}</span>
+                      </div>
+                      <p className="text-sm font-extrabold text-slate-900">
+                        {h.previous_amount ? `${formatRp(h.previous_amount)} → ` : ''}{formatRp(h.amount)}
+                      </p>
+                      <p className="text-slate-600 mt-1">{h.reason}</p>
+                      <p className="text-[10px] text-slate-400 mt-1">Diubah oleh: {h.changed_by_name}</p>
+                    </div>
+                  ))}
+                </div>
               )}
 
               {modal.type === 'addTx' && (
