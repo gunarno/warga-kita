@@ -158,6 +158,15 @@ export default function WargaKitaApp({
     setTimeout(() => setToast(null), 3000);
   }
 
+  async function refreshResidentsAndHouseholds() {
+    const [rRes, hRes] = await Promise.all([
+      supabase.from('profiles').select('*').order('house_number', { ascending: true }),
+      supabase.from('households').select('*').order('house_number', { ascending: true })
+    ]);
+    if (rRes.data) setResidents(rRes.data as Profile[]);
+    if (hRes.data) setHouseholds(hRes.data as Household[]);
+  }
+
   // Subscribe ke Supabase Realtime untuk Panic Button & Notifikasi in-app
   useEffect(() => {
     const channel = supabase
@@ -184,6 +193,9 @@ export default function WargaKitaApp({
           if (!row) return;
           if (row.recipient_id === null || row.recipient_id === me.id || isPengurus) {
             setNotifications((prev) => [row, ...prev]);
+            if (isPengurus && row.target_tab === 'warga') {
+              refreshResidentsAndHouseholds();
+            }
           }
         }
       )
@@ -193,6 +205,12 @@ export default function WargaKitaApp({
       supabase.removeChannel(channel);
     };
   }, [supabase, me.id, isPengurus]);
+
+  useEffect(() => {
+    if (activeTab === 'warga') {
+      refreshResidentsAndHouseholds();
+    }
+  }, [activeTab]);
 
   const financeSummary = useMemo(() => {
     const masuk = transactions.filter((t) => t.type === 'masuk').reduce((s, t) => s + Number(t.amount || 0), 0);
