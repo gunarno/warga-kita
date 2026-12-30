@@ -867,13 +867,6 @@ export default function WargaKitaApp({
 
             <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={() => setModal({ type: 'editProfile' })}
-                aria-label="Profil Saya"
-                className="lg:hidden w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700"
-              >
-                <User className="w-4 h-4" />
-              </button>
-              <button
                 onClick={() => setModal({ type: 'sos' })}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm"
               >
@@ -891,6 +884,13 @@ export default function WargaKitaApp({
                     {unreadCount > 9 ? '9+' : unreadCount}
                   </span>
                 )}
+              </button>
+              <button
+                onClick={() => setModal({ type: 'editProfile' })}
+                aria-label="Profil Saya"
+                className="lg:hidden w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700"
+              >
+                <User className="w-4 h-4" />
               </button>
             </div>
           </div>
