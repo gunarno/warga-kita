@@ -134,6 +134,9 @@ export default function WargaKitaApp({
   const [wargaSearch, setWargaSearch] = useState('');
   const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
   const [selectedPayPeriods, setSelectedPayPeriods] = useState<string[]>([period]);
+  const [tempPassword, setTempPassword] = useState('');
+  const [newOwnPassword, setNewOwnPassword] = useState('');
+  const [resetLoading, setResetLoading] = useState(false);
 
   const [toast, setToast] = useState<{ msg: string; tone: 'dark' | 'success' | 'danger' | 'warning' } | null>(null);
   const [modal, setModal] = useState<
@@ -152,6 +155,8 @@ export default function WargaKitaApp({
     | { type: 'replyComplaint'; complaint: Complaint }
     | { type: 'rejectResident'; resident: Profile }
     | { type: 'deactivateResident'; resident: Profile; household: Household }
+    | { type: 'editResident'; resident: Profile; household: Household }
+    | { type: 'resetPassword'; resident: Profile }
   >(null);
 
   const isPengurus = me.role === 'pengurus' || me.role === 'administrator';
@@ -687,6 +692,99 @@ export default function WargaKitaApp({
     setResidents((prev) => prev.map((r) => (r.id === p.id ? p : r)));
     setModal(null);
     showToast('Profil warga diperbarui', 'success');
+  }
+
+  async function handleChangeOwnPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newOwnPassword.length < 6) {
+      showToast('Password baru minimal 6 karakter.', 'warning');
+      return;
+    }
+    setResetLoading(true);
+    const { error } = await supabase.auth.updateUser({ password: newOwnPassword });
+    setResetLoading(false);
+    if (error) {
+      showToast(error.message || 'Gagal mengganti password.', 'danger');
+      return;
+    }
+    setNewOwnPassword('');
+    showToast('Password akun Anda berhasil diperbarui!', 'success');
+  }
+
+  async function handleAdminUpdateResident(e: React.FormEvent<HTMLFormElement>, r: Profile, h: Household) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const payload: Record<string, unknown> = {
+      full_name: String(fd.get('full_name')).trim(),
+      phone: String(fd.get('phone') || '').trim() || null,
+      kk_number: String(fd.get('kk_number') || '').trim() || null,
+      emergency_contact: String(fd.get('emergency_contact') || '').trim() || null,
+      family_members: String(fd.get('family_members') || '').split(',').map((s) => s.trim()).filter(Boolean),
+      vehicles: String(fd.get('vehicles') || '').split(',').map((s) => s.trim()).filter(Boolean)
+    };
+    if (me.role === 'administrator') {
+      const nextRole = String(fd.get('role') || r.role);
+      if (['warga', 'pengurus', 'administrator'].includes(nextRole)) {
+        payload.role = nextRole;
+      }
+    }
+
+    const { data, error } = await supabase
+      .from('profiles')
+      .update(payload)
+      .eq('id', r.id)
+      .select()
+      .single();
+
+    if (error) {
+      showToast(error.message || 'Gagal memperbarui profil warga.', 'danger');
+      return;
+    }
+
+    const updated = data as Profile;
+    setResidents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    if (updated.id === me.id) setMe(updated);
+    setModal({ type: 'householdDetail', household: h });
+    showToast(`Profil ${updated.full_name} diperbarui`, 'success');
+  }
+
+  async function handleAdminResetPassword(e: React.FormEvent, r: Profile) {
+    e.preventDefault();
+    if (tempPassword.length < 6) {
+      showToast('Password sementara minimal 6 karakter.', 'warning');
+      return;
+    }
+    setResetLoading(true);
+    try {
+      const res = await fetch('/api/admin/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: r.id, newPassword: tempPassword })
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json?.error || 'Gagal mereset password.', 'danger');
+        setResetLoading(false);
+        return;
+      }
+      navigator.clipboard?.writeText(tempPassword);
+      showToast(`Password ${r.full_name} direset & disalin ke clipboard!`, 'success');
+      setTempPassword('');
+      setModal(null);
+    } catch {
+      showToast('Gagal menghubungi server reset password.', 'danger');
+    } finally {
+      setResetLoading(false);
+    }
+  }
+
+  function generateTempPassword() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+    let out = '';
+    for (let i = 0; i < 8; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    setTempPassword(out);
   }
 
   async function markAllRead() {
@@ -1615,6 +1713,8 @@ export default function WargaKitaApp({
                 {modal.type === 'replyComplaint' && 'Balas Laporan Warga'}
                 {modal.type === 'rejectResident' && 'Tolak Pendaftaran Warga'}
                 {modal.type === 'deactivateResident' && 'Nonaktifkan Warga / Pindah Keluar'}
+                {modal.type === 'editResident' && `Edit Profil — ${modal.resident.full_name}`}
+                {modal.type === 'resetPassword' && `Reset Password — ${modal.resident.full_name}`}
               </h2>
               <button onClick={() => setModal(null)} className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center">
                 <X className="w-5 h-5" />
@@ -1736,14 +1836,34 @@ export default function WargaKitaApp({
                                 <span className="font-semibold text-slate-800 block truncate">{acc.full_name}</span>
                                 <span className="text-[10px] text-slate-500">{acc.email || acc.phone || ''}</span>
                               </div>
-                              {isPengurus && acc.id !== me.id && acc.role !== 'administrator' && (
-                                <button
-                                  type="button"
-                                  onClick={() => setModal({ type: 'deactivateResident', resident: acc, household: h })}
-                                  className="shrink-0 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold"
-                                >
-                                  Nonaktifkan
-                                </button>
+                              {isPengurus && (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setModal({ type: 'editResident', resident: acc, household: h })}
+                                    className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold"
+                                  >
+                                    Edit
+                                  </button>
+                                  {(me.role === 'administrator' || acc.role !== 'administrator') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => { setTempPassword(''); setModal({ type: 'resetPassword', resident: acc }); }}
+                                      className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold"
+                                    >
+                                      Reset PW
+                                    </button>
+                                  )}
+                                  {acc.id !== me.id && acc.role !== 'administrator' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setModal({ type: 'deactivateResident', resident: acc, household: h })}
+                                      className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold"
+                                    >
+                                      Nonaktif
+                                    </button>
+                                  )}
+                                </div>
                               )}
                             </li>
                           ))}
@@ -1866,6 +1986,26 @@ export default function WargaKitaApp({
                   <input name="family_members" defaultValue={me.family_members.join(', ')} placeholder="Anggota keluarga (pisahkan koma)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <input name="vehicles" defaultValue={me.vehicles.join(', ')} placeholder="Kendaraan & plat nomor (pisahkan koma)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Profil</button>
+                  <div className="pt-3 mt-2 border-t border-slate-200 space-y-2">
+                    <p className="text-xs font-bold text-slate-800">Ubah Password Akun Saya</p>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={newOwnPassword}
+                        onChange={(e) => setNewOwnPassword(e.target.value)}
+                        placeholder="Password baru (min. 6 karakter)"
+                        className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={resetLoading || newOwnPassword.length < 6}
+                        onClick={(e) => handleChangeOwnPassword(e as unknown as React.FormEvent)}
+                        className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap"
+                      >
+                        Ganti
+                      </button>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -2105,6 +2245,89 @@ export default function WargaKitaApp({
                   <p className="text-xs text-slate-600"><strong>{modal.complaint.location}:</strong> {modal.complaint.description}</p>
                   <textarea name="reply" rows={3} required defaultValue={modal.complaint.reply || ''} placeholder="Tulis tanggapan pengurus..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Tanggapan</button>
+                </form>
+              )}
+
+              {modal.type === 'editResident' && (
+                <form onSubmit={(e) => handleAdminUpdateResident(e, modal.resident, modal.household)} className="space-y-3">
+                  <p className="text-xs text-slate-500">Rumah <strong>{modal.household.house_number}</strong> · {modal.resident.email || '-'}</p>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nama Lengkap</label>
+                    <input name="full_name" defaultValue={modal.resident.full_name} required className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">No. HP / WA</label>
+                      <input name="phone" defaultValue={modal.resident.phone || ''} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nomor KK</label>
+                      <input name="kk_number" defaultValue={modal.resident.kk_number || ''} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Kontak Darurat</label>
+                    <input name="emergency_contact" defaultValue={modal.resident.emergency_contact || ''} placeholder="Nama · No. HP" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Anggota Keluarga (pisahkan koma)</label>
+                    <input name="family_members" defaultValue={modal.resident.family_members.join(', ')} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Kendaraan (pisahkan koma)</label>
+                    <input name="vehicles" defaultValue={modal.resident.vehicles.join(', ')} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  </div>
+                  {me.role === 'administrator' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Role Akun (Khusus Administrator)</label>
+                      <select name="role" defaultValue={modal.resident.role} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                        <option value="warga">Warga</option>
+                        <option value="pengurus">Pengurus</option>
+                        <option value="administrator">Administrator</option>
+                      </select>
+                    </div>
+                  )}
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-bold text-sm">
+                    Simpan Perubahan Profil
+                  </button>
+                </form>
+              )}
+
+              {modal.type === 'resetPassword' && (
+                <form onSubmit={(e) => handleAdminResetPassword(e, modal.resident)} className="space-y-3">
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+                    Reset password untuk <strong>{modal.resident.full_name}</strong> ({modal.resident.email || modal.resident.house_number}).
+                    Setelah disimpan, password sementara akan otomatis disalin agar mudah dikirimkan ke warga.
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Password Sementara Baru</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        required
+                        minLength={6}
+                        value={tempPassword}
+                        onChange={(e) => setTempPassword(e.target.value)}
+                        placeholder="Minimal 6 karakter"
+                        className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={generateTempPassword}
+                        className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold whitespace-nowrap"
+                      >
+                        Acak
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">Sarankan warga segera menggantinya di menu <strong>Profil Saya → Ubah Password</strong> setelah login.</p>
+                  <button
+                    type="submit"
+                    disabled={resetLoading}
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-sm"
+                  >
+                    {resetLoading ? 'Memproses...' : 'Reset & Salin Password'}
+                  </button>
                 </form>
               )}
 
