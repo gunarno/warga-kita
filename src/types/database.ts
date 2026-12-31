@@ -1,8 +1,18 @@
 export type UserRole = 'warga' | 'pengurus' | 'administrator';
-export type AccountStatus = 'pending' | 'approved' | 'rejected';
-export type OccupancyStatus = 'Pemilik' | 'Kontrak';
+export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'inactive';
+export type OccupancyStatus = 'Pemilik' | 'Kontrak' | 'Kosong';
 export type FeeStatus = 'Belum Bayar' | 'Menunggu Verifikasi' | 'Lunas' | 'Ditolak';
 export type ComplaintStatus = 'Menunggu' | 'Diproses' | 'Selesai';
+
+export interface FeeComponent {
+  id?: string;
+  code: string;
+  name: string;
+  amount: number;
+  is_active: boolean;
+  is_waste: boolean;
+  sort_order: number;
+}
 
 export interface Household {
   id: string;
@@ -12,6 +22,9 @@ export interface Household {
   occupancy_status: OccupancyStatus;
   phone: string | null;
   emergency_contact: string | null;
+  owner_name?: string | null;
+  owner_phone?: string | null;
+  exclude_waste_fee?: boolean;
   family_members: string[];
   vehicles: string[];
   join_code: string;
@@ -24,6 +37,8 @@ export interface Profile {
   role: UserRole;
   account_status?: AccountStatus;
   rejection_reason?: string | null;
+  deactivated_reason?: string | null;
+  deactivated_at?: string | null;
   full_name: string;
   house_number: string;
   kk_number: string | null;
@@ -55,6 +70,7 @@ export interface FeeRateHistory {
   amount: number;
   previous_amount: number | null;
   reason: string;
+  breakdown?: FeeComponent[] | null;
   changed_by: string | null;
   changed_by_name: string;
   created_at: string;

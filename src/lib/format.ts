@@ -1,4 +1,4 @@
-import type { FeeRateHistory } from '@/types/database';
+import type { FeeComponent, FeeRateHistory, Household } from '@/types/database';
 
 export function formatRp(num: number): string {
   return 'Rp ' + (Number(num) || 0).toLocaleString('id-ID');
@@ -90,4 +90,43 @@ export function getFeeForPeriod(
   const matched = sorted.find((h) => h.effective_from <= period);
   if (matched) return Number(matched.amount) || fallbackAmount;
   return Number(sorted[sorted.length - 1]?.amount) || fallbackAmount;
+}
+
+export function getComponentsForPeriod(
+  period: string,
+  history: FeeRateHistory[],
+  currentComponents: FeeComponent[]
+): FeeComponent[] {
+  const sorted = [...(history || [])].sort((a, b) => {
+    if (a.effective_from !== b.effective_from) {
+      return b.effective_from.localeCompare(a.effective_from);
+    }
+    return b.created_at.localeCompare(a.created_at);
+  });
+  const matched = sorted.find((h) => h.effective_from <= period && Array.isArray(h.breakdown) && h.breakdown.length > 0);
+  if (matched && matched.breakdown) return matched.breakdown;
+  return currentComponents || [];
+}
+
+export function calculateHouseholdFee(
+  period: string,
+  history: FeeRateHistory[],
+  currentComponents: FeeComponent[],
+  household: Household | null | undefined,
+  fallbackAmount: number
+): { total: number; items: FeeComponent[]; wasteExcluded: boolean } {
+  const comps = getComponentsForPeriod(period, history, currentComponents).filter((c) => c.is_active);
+  const wasteExcluded = Boolean(household?.exclude_waste_fee) || household?.occupancy_status === 'Kosong';
+
+  if (comps.length === 0) {
+    return {
+      total: getFeeForPeriod(period, history, fallbackAmount),
+      items: [],
+      wasteExcluded
+    };
+  }
+
+  const applicable = comps.filter((c) => !(wasteExcluded && c.is_waste));
+  const total = applicable.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+  return { total, items: applicable, wasteExcluded };
 }

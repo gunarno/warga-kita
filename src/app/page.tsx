@@ -38,8 +38,11 @@ export default async function HomePage() {
     vehicles: []
   };
 
-  // Gerbang Lapor RT: akun non-pengurus yang belum disetujui tampilkan layar tunggu
-  if (currentUser.role !== 'pengurus' && currentUser.role !== 'administrator' && currentUser.account_status !== 'approved') {
+  if (
+    currentUser.role !== 'pengurus' &&
+    currentUser.role !== 'administrator' &&
+    currentUser.account_status !== 'approved'
+  ) {
     return <PendingScreen profile={currentUser} />;
   }
 
@@ -50,6 +53,7 @@ export default async function HomePage() {
     householdsRes,
     paymentsRes,
     rateHistoryRes,
+    feeComponentsRes,
     txRes,
     annRes,
     agendaRes,
@@ -61,6 +65,7 @@ export default async function HomePage() {
     supabase.from('households').select('*').order('house_number', { ascending: true }),
     supabase.from('fee_payments').select('*').order('created_at', { ascending: false }),
     supabase.from('fee_rate_history').select('*').order('effective_from', { ascending: false }).order('created_at', { ascending: false }),
+    supabase.from('fee_components').select('*').order('sort_order', { ascending: true }),
     supabase.from('transactions').select('*').order('tx_date', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('announcements').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('agendas').select('*').order('agenda_date', { ascending: true }),
@@ -76,6 +81,7 @@ export default async function HomePage() {
       initialHouseholds={householdsRes.data || []}
       initialPayments={paymentsRes.data || []}
       initialRateHistory={rateHistoryRes.data || []}
+      initialFeeComponents={feeComponentsRes.data || []}
       initialTransactions={txRes.data || []}
       initialAnnouncements={annRes.data || []}
       initialAgendas={agendaRes.data || []}

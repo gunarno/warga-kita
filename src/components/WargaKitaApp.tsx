@@ -45,6 +45,8 @@ import {
   formatTime,
   getFeeForPeriod,
   listPeriodsBetween,
+  calculateHouseholdFee,
+  getComponentsForPeriod,
   maskKK,
   shiftPeriod
 } from '@/lib/format';
@@ -54,6 +56,7 @@ import type {
   Complaint,
   ComplaintStatus,
   EmergencyAlert,
+  FeeComponent,
   FeePayment,
   FeeRateHistory,
   Household,
@@ -70,6 +73,7 @@ interface Props {
   initialHouseholds: Household[];
   initialPayments: FeePayment[];
   initialRateHistory: FeeRateHistory[];
+  initialFeeComponents: FeeComponent[];
   initialTransactions: Transaction[];
   initialAnnouncements: Announcement[];
   initialAgendas: Agenda[];
@@ -93,6 +97,7 @@ export default function WargaKitaApp({
   initialHouseholds,
   initialPayments,
   initialRateHistory,
+  initialFeeComponents,
   initialTransactions,
   initialAnnouncements,
   initialAgendas,
@@ -112,6 +117,8 @@ export default function WargaKitaApp({
   const [households, setHouseholds] = useState<Household[]>(initialHouseholds);
   const [payments, setPayments] = useState<FeePayment[]>(initialPayments);
   const [rateHistory, setRateHistory] = useState<FeeRateHistory[]>(initialRateHistory);
+  const [feeComponents, setFeeComponents] = useState<FeeComponent[]>(initialFeeComponents);
+  const [draftComponents, setDraftComponents] = useState<FeeComponent[]>(initialFeeComponents);
   const [transactions, setTransactions] = useState<Transaction[]>(initialTransactions);
   const [announcements, setAnnouncements] = useState<Announcement[]>(initialAnnouncements);
   const [agendas, setAgendas] = useState<Agenda[]>(initialAgendas);
@@ -123,7 +130,7 @@ export default function WargaKitaApp({
   const [selectedPeriod, setSelectedPeriod] = useState<string>(period);
   const [keuanganSubTab, setKeuanganSubTab] = useState<'iuran' | 'kas'>('iuran');
   const [infoSubTab, setInfoSubTab] = useState<'pengumuman' | 'agenda'>('pengumuman');
-  const [wargaFilter, setWargaFilter] = useState<'semua' | 'Pemilik' | 'Kontrak'>('semua');
+  const [wargaFilter, setWargaFilter] = useState<'semua' | 'Pemilik' | 'Kontrak' | 'Kosong'>('semua');
   const [wargaSearch, setWargaSearch] = useState('');
   const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
   const [selectedPayPeriods, setSelectedPayPeriods] = useState<string[]>([period]);
@@ -144,6 +151,7 @@ export default function WargaKitaApp({
     | { type: 'addComplaint' }
     | { type: 'replyComplaint'; complaint: Complaint }
     | { type: 'rejectResident'; resident: Profile }
+    | { type: 'deactivateResident'; resident: Profile; household: Household }
   >(null);
 
   const isPengurus = me.role === 'pengurus' || me.role === 'administrator';
@@ -156,15 +164,6 @@ export default function WargaKitaApp({
   function showToast(msg: string, tone: 'dark' | 'success' | 'danger' | 'warning' = 'dark') {
     setToast({ msg, tone });
     setTimeout(() => setToast(null), 3000);
-  }
-
-  async function refreshResidentsAndHouseholds() {
-    const [rRes, hRes] = await Promise.all([
-      supabase.from('profiles').select('*').order('house_number', { ascending: true }),
-      supabase.from('households').select('*').order('house_number', { ascending: true })
-    ]);
-    if (rRes.data) setResidents(rRes.data as Profile[]);
-    if (hRes.data) setHouseholds(hRes.data as Household[]);
   }
 
   // Subscribe ke Supabase Realtime untuk Panic Button & Notifikasi in-app
@@ -193,9 +192,6 @@ export default function WargaKitaApp({
           if (!row) return;
           if (row.recipient_id === null || row.recipient_id === me.id || isPengurus) {
             setNotifications((prev) => [row, ...prev]);
-            if (isPengurus && row.target_tab === 'warga') {
-              refreshResidentsAndHouseholds();
-            }
           }
         }
       )
@@ -205,12 +201,6 @@ export default function WargaKitaApp({
       supabase.removeChannel(channel);
     };
   }, [supabase, me.id, isPengurus]);
-
-  useEffect(() => {
-    if (activeTab === 'warga') {
-      refreshResidentsAndHouseholds();
-    }
-  }, [activeTab]);
 
   const financeSummary = useMemo(() => {
     const masuk = transactions.filter((t) => t.type === 'masuk').reduce((s, t) => s + Number(t.amount || 0), 0);
@@ -230,10 +220,16 @@ export default function WargaKitaApp({
     [billingStartPeriod, period]
   );
 
-  const selectedPeriodFee = useMemo(
-    () => getFeeForPeriod(selectedPeriod, rateHistory, fallbackFee),
-    [selectedPeriod, rateHistory, fallbackFee]
+  const selectedPeriodComponents = useMemo(
+    () => getComponentsForPeriod(selectedPeriod, rateHistory, feeComponents),
+    [selectedPeriod, rateHistory, feeComponents]
   );
+
+  const selectedPeriodFee = useMemo(() => {
+    const act = selectedPeriodComponents.filter((c) => c.is_active);
+    if (act.length > 0) return act.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+    return getFeeForPeriod(selectedPeriod, rateHistory, fallbackFee);
+  }, [selectedPeriodComponents, selectedPeriod, rateHistory, fallbackFee]);
 
   const currentMonthFee = useMemo(
     () => getFeeForPeriod(period, rateHistory, fallbackFee),
@@ -254,23 +250,45 @@ export default function WargaKitaApp({
     return map;
   }, [payments]);
 
-  // Hitung tunggakan per warga (bulan s.d. bulan berjalan yang belum 'Lunas')
-  const arrearsByResident = useMemo(() => {
+  // Hitung tunggakan per rumah (menghormati komponen sampah & status rumah kosong)
+  const arrearsByHousehold = useMemo(() => {
     const map = new Map<string, { periods: string[]; total: number }>();
-    for (const r of residents) {
+    for (const h of households) {
       const unpaid: string[] = [];
       let total = 0;
       for (const per of activePeriodsUpToNow) {
-        const pay = paymentLookup.get(`${r.id}:${per}`);
+        const pay = paymentLookup.get(`h:${h.id}:${per}`);
         if (pay?.status !== 'Lunas') {
           unpaid.push(per);
-          total += getFeeForPeriod(per, rateHistory, fallbackFee);
+          total += calculateHouseholdFee(per, rateHistory, feeComponents, h, fallbackFee).total;
         }
       }
-      map.set(r.id, { periods: unpaid, total });
+      map.set(h.id, { periods: unpaid, total });
     }
     return map;
-  }, [residents, activePeriodsUpToNow, paymentLookup, rateHistory, fallbackFee]);
+  }, [households, activePeriodsUpToNow, paymentLookup, rateHistory, feeComponents, fallbackFee]);
+
+  const arrearsByResident = useMemo(() => {
+    const map = new Map<string, { periods: string[]; total: number }>();
+    for (const r of residents) {
+      const h = households.find((x) => x.id === r.household_id || x.house_number.toUpperCase() === r.house_number.toUpperCase()) || null;
+      if (h) {
+        map.set(r.id, arrearsByHousehold.get(h.id) || { periods: [], total: 0 });
+      } else {
+        const unpaid: string[] = [];
+        let total = 0;
+        for (const per of activePeriodsUpToNow) {
+          const pay = paymentLookup.get(`${r.id}:${per}`);
+          if (pay?.status !== 'Lunas') {
+            unpaid.push(per);
+            total += calculateHouseholdFee(per, rateHistory, feeComponents, null, fallbackFee).total;
+          }
+        }
+        map.set(r.id, { periods: unpaid, total });
+      }
+    }
+    return map;
+  }, [residents, households, arrearsByHousehold, activePeriodsUpToNow, paymentLookup, rateHistory, feeComponents, fallbackFee]);
 
   const totalPendingVerif = useMemo(() => {
     return payments.filter((p) => p.status === 'Menunggu Verifikasi').length;
@@ -395,7 +413,7 @@ export default function WargaKitaApp({
       resident_id: me.id,
       household_id: myHousehold?.id || null,
       period: per,
-      amount: getFeeForPeriod(per, rateHistory, fallbackFee),
+      amount: calculateHouseholdFee(per, rateHistory, feeComponents, myHousehold, fallbackFee).total,
       method,
       note: selectedPayPeriods.length > 1 ? `${note} (Rapel ${selectedPayPeriods.length} bln)` : note,
       status: 'Menunggu Verifikasi'
@@ -466,16 +484,39 @@ export default function WargaKitaApp({
   async function handleUpdateFeeRate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
-    const amount = Number(fd.get('amount'));
     const effective_from = String(fd.get('effective_from')).trim();
     const reason = String(fd.get('reason')).trim();
+
+    const cleaned: FeeComponent[] = draftComponents
+      .filter((c) => c.name.trim() !== '')
+      .map((c, idx) => ({
+        code: (c.code || c.name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `komponen_${idx + 1}`,
+        name: c.name.trim(),
+        amount: Math.max(0, Number(c.amount) || 0),
+        is_active: Boolean(c.is_active),
+        is_waste: Boolean(c.is_waste),
+        sort_order: idx + 1
+      }));
+
+    const amount = cleaned.filter((c) => c.is_active).reduce((s, c) => s + c.amount, 0);
     const prevAmount = getFeeForPeriod(effective_from, rateHistory, fallbackFee);
 
-    if (!amount || amount <= 0 || !effective_from || !reason) {
-      showToast('Lengkapi semua kolom perubahan tarif.', 'warning');
+    if (amount <= 0 || !effective_from || !reason) {
+      showToast('Pastikan total komponen aktif > 0, bulan efektif, dan alasan terisi.', 'warning');
       return;
     }
 
+    // Simpan komponen terbaru ke tabel fee_components
+    const { error: compErr } = await supabase
+      .from('fee_components')
+      .upsert(cleaned, { onConflict: 'code' });
+
+    if (compErr) {
+      showToast('Gagal menyimpan detail komponen. Pastikan migrasi SQL v7 sudah dijalankan.', 'danger');
+      return;
+    }
+
+    // Catat snapshot lengkap di riwayat perubahan tarif
     const { data, error } = await supabase
       .from('fee_rate_history')
       .insert({
@@ -483,6 +524,7 @@ export default function WargaKitaApp({
         amount,
         previous_amount: prevAmount,
         reason,
+        breakdown: cleaned,
         changed_by: me.id,
         changed_by_name: me.full_name
       })
@@ -490,10 +532,11 @@ export default function WargaKitaApp({
       .single();
 
     if (error) {
-      showToast('Gagal menyimpan tarif baru. Pastikan migrasi SQL v2 sudah dijalankan.', 'danger');
+      showToast('Gagal mencatat riwayat tarif. Pastikan migrasi SQL v7 sudah dijalankan.', 'danger');
       return;
     }
 
+    setFeeComponents(cleaned);
     setRateHistory((prev) =>
       [data as FeeRateHistory, ...prev].sort((a, b) => {
         if (a.effective_from !== b.effective_from) return b.effective_from.localeCompare(a.effective_from);
@@ -501,16 +544,21 @@ export default function WargaKitaApp({
       })
     );
 
+    const summaryText = cleaned
+      .filter((c) => c.is_active)
+      .map((c) => `${c.name} ${formatRp(c.amount)}`)
+      .join(', ');
+
     await pushNotification(
-      'Perubahan Nilai Iuran RT',
-      `Mulai ${formatPeriod(effective_from)}, iuran rutin berubah dari ${formatRp(prevAmount)} menjadi ${formatRp(amount)}. Alasan: ${reason}.`,
+      'Perubahan Rincian Iuran RT',
+      `Mulai ${formatPeriod(effective_from)}, total iuran berubah dari ${formatRp(prevAmount)} menjadi ${formatRp(amount)} (${summaryText}). Alasan: ${reason}.`,
       'keuangan',
       'info',
       null
     );
 
     setModal(null);
-    showToast(`Tarif iuran diperbarui mulai ${formatPeriod(effective_from)}`, 'success');
+    showToast(`Rincian tarif iuran diperbarui mulai ${formatPeriod(effective_from)}`, 'success');
   }
 
   async function handleAddTx(e: React.FormEvent<HTMLFormElement>) {
@@ -655,7 +703,7 @@ export default function WargaKitaApp({
   );
 
   const approvedResidents = useMemo(
-    () => residents.filter((r) => r.account_status !== 'pending' && r.account_status !== 'rejected'),
+    () => residents.filter((r) => r.account_status !== 'pending' && r.account_status !== 'rejected' && r.account_status !== 'inactive'),
     [residents]
   );
 
@@ -727,7 +775,10 @@ export default function WargaKitaApp({
       .map((s) => s.trim())
       .filter(Boolean);
     const kk_number = String(fd.get('kk_number') || '').trim() || null;
-    const occupancy_status = String(fd.get('occupancy_status') || h.occupancy_status) as 'Pemilik' | 'Kontrak';
+    const occupancy_status = String(fd.get('occupancy_status') || h.occupancy_status) as 'Pemilik' | 'Kontrak' | 'Kosong';
+    const owner_name = String(fd.get('owner_name') || '').trim() || null;
+    const owner_phone = String(fd.get('owner_phone') || '').trim() || null;
+    const exclude_waste_fee = occupancy_status === 'Kosong' ? true : Boolean(fd.get('exclude_waste_fee'));
 
     const { data, error } = await supabase
       .from('households')
@@ -736,6 +787,9 @@ export default function WargaKitaApp({
         family_members,
         kk_number,
         occupancy_status,
+        owner_name,
+        owner_phone,
+        exclude_waste_fee,
         updated_at: new Date().toISOString()
       })
       .eq('id', h.id)
@@ -751,6 +805,50 @@ export default function WargaKitaApp({
     setHouseholds((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
     setModal({ type: 'householdDetail', household: updated });
     showToast(`Data Rumah ${updated.house_number} diperbarui`, 'success');
+  }
+
+  async function handleDeactivateResident(e: React.FormEvent<HTMLFormElement>, r: Profile, h: Household) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const reason = String(fd.get('reason') || '').trim();
+    const markVacant = Boolean(fd.get('mark_vacant'));
+
+    const { data, error } = await supabase.rpc('deactivate_resident', {
+      p_profile_id: r.id,
+      p_reason: reason || null,
+      p_mark_house_vacant: markVacant
+    });
+
+    if (error) {
+      showToast('Gagal menonaktifkan warga. Pastikan migrasi SQL v7 sudah dijalankan.', 'danger');
+      return;
+    }
+
+    setResidents((prev) =>
+      prev.map((x) => (x.id === r.id ? { ...x, account_status: 'inactive', deactivated_reason: reason || null } : x))
+    );
+    if (markVacant) {
+      const newCode = (data as { new_join_code?: string })?.new_join_code || h.join_code;
+      setHouseholds((prev) =>
+        prev.map((x) => (x.id === h.id ? { ...x, occupancy_status: 'Kosong', exclude_waste_fee: true, join_code: newCode } : x))
+      );
+    }
+    setModal(null);
+    showToast(markVacant ? `${r.full_name} dinonaktifkan & Rumah ${h.house_number} ditandai Kosong` : `${r.full_name} dinonaktifkan`, 'success');
+  }
+
+  async function handleResetJoinCode(h: Household) {
+    const { data, error } = await supabase.rpc('reset_household_join_code', {
+      p_household_id: h.id
+    });
+    if (error || !data) {
+      showToast('Gagal mereset Kode Gabung Rumah.', 'danger');
+      return;
+    }
+    const newCode = String(data);
+    setHouseholds((prev) => prev.map((x) => (x.id === h.id ? { ...x, join_code: newCode } : x)));
+    setModal({ type: 'householdDetail', household: { ...h, join_code: newCode } });
+    showToast(`Kode Gabung Rumah ${h.house_number} diperbarui: ${newCode}`, 'success');
   }
 
   const filteredHouseholds = households.filter((h) => {
@@ -793,8 +891,8 @@ export default function WargaKitaApp({
   }, [activePeriodsUpToNow, selectedPeriod, period, paymentLookup, me.id]);
 
   const totalSelectedPayAmount = useMemo(
-    () => selectedPayPeriods.reduce((s, per) => s + getFeeForPeriod(per, rateHistory, fallbackFee), 0),
-    [selectedPayPeriods, rateHistory, fallbackFee]
+    () => selectedPayPeriods.reduce((s, per) => s + calculateHouseholdFee(per, rateHistory, feeComponents, myHousehold, fallbackFee).total, 0),
+    [selectedPayPeriods, rateHistory, feeComponents, myHousehold, fallbackFee]
   );
 
   return (
@@ -1092,7 +1190,7 @@ export default function WargaKitaApp({
               </div>
 
               <div className="flex gap-2 overflow-x-auto no-scrollbar">
-                {(['semua', 'Pemilik', 'Kontrak'] as const).map((f) => (
+                {(['semua', 'Pemilik', 'Kontrak', 'Kosong'] as const).map((f) => (
                   <button
                     key={f}
                     onClick={() => setWargaFilter(f)}
@@ -1171,8 +1269,17 @@ export default function WargaKitaApp({
                       <p className="text-[11px] font-semibold text-slate-500 uppercase">Transfer Manual</p>
                       <p className="font-bold text-slate-900 text-sm">{bankInfo}</p>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Tarif {formatPeriod(selectedPeriod)}: <strong className="text-brand-700">{formatRp(selectedPeriodFee)}</strong> / bulan / KK
+                        Tarif standar {formatPeriod(selectedPeriod)}: <strong className="text-brand-700">{formatRp(selectedPeriodFee)}</strong> / bln / KK
                       </p>
+                      {selectedPeriodComponents.filter((c) => c.is_active).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-1.5">
+                          {selectedPeriodComponents.filter((c) => c.is_active).map((c) => (
+                            <span key={c.code} className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                              {c.name}: {formatRp(c.amount)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -1183,7 +1290,7 @@ export default function WargaKitaApp({
                       </button>
                       {isPengurus && (
                         <button
-                          onClick={() => setModal({ type: 'updateRate' })}
+                          onClick={() => { setDraftComponents(feeComponents.length > 0 ? feeComponents.map((c) => ({ ...c })) : [{ code: 'keamanan', name: 'Keamanan', amount: 50000, is_active: true, is_waste: false, sort_order: 1 }, { code: 'operasional', name: 'Operasional Lingkungan', amount: 15000, is_active: true, is_waste: false, sort_order: 2 }, { code: 'sampah', name: 'Sampah', amount: 20000, is_active: true, is_waste: true, sort_order: 3 }, { code: 'kas', name: 'Kas RT', amount: 15000, is_active: true, is_waste: false, sort_order: 4 }]); setModal({ type: 'updateRate' }); }}
                           className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1"
                         >
                           <Settings2 className="w-3.5 h-3.5" /> Ubah Tarif
@@ -1248,22 +1355,33 @@ export default function WargaKitaApp({
                     </button>
                   </div>
 
-                  {/* Daftar Iuran Seluruh Warga */}
+                  {/* Daftar Iuran Seluruh Rumah (1 baris per rumah) */}
                   <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm divide-y divide-slate-100 overflow-hidden">
-                    {residents.map((r) => {
-                      const p = paymentLookup.get(`${r.id}:${selectedPeriod}`);
+                    {households.map((h) => {
+                      const p = paymentLookup.get(`h:${h.id}:${selectedPeriod}`);
+                      const rep = residents.find((r) => r.id === p?.resident_id) || residents.find((r) => r.household_id === h.id) || null;
                       const status = p?.status || 'Belum Bayar';
-                      const arr = arrearsByResident.get(r.id) || { periods: [], total: 0 };
+                      const arr = arrearsByHousehold.get(h.id) || { periods: [], total: 0 };
+                      const calc = calculateHouseholdFee(selectedPeriod, rateHistory, feeComponents, h, fallbackFee);
                       return (
-                        <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div key={h.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                           <div className="flex items-center gap-3 min-w-0">
                             <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-800 font-bold text-xs flex items-center justify-center shrink-0">
-                              {r.house_number}
+                              {h.house_number}
                             </div>
                             <div className="min-w-0">
-                              <p className="font-semibold text-sm text-slate-900 truncate">{r.full_name}</p>
+                              <div className="flex items-center flex-wrap gap-1.5">
+                                <p className="font-semibold text-sm text-slate-900 truncate">{h.occupancy_status === 'Kosong' && h.owner_name ? `Pemilik: ${h.owner_name}` : h.head_name}</p>
+                                {h.occupancy_status === 'Kosong' && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">Kosong</span>
+                                )}
+                                {calc.wasteExcluded && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">Tanpa sampah</span>
+                                )}
+                              </div>
                               <p className="text-[11px] text-slate-500 truncate">
-                                {p ? `${p.method} · ${p.note || ''} (${formatRp(p.amount)})` : 'Belum ada konfirmasi bulan ini'}
+                                Tagihan: <strong>{formatRp(calc.total)}</strong>/bln
+                                {p ? ` · ${p.method} (${formatRp(p.amount)})` : ''}
                               </p>
                               {arr.periods.length > 0 && (
                                 <p className="text-[11px] font-semibold text-red-600 mt-0.5">
@@ -1278,10 +1396,10 @@ export default function WargaKitaApp({
                               status === 'Menunggu Verifikasi' ? 'bg-amber-50 text-amber-700 border-amber-200' :
                               'bg-red-50 text-red-700 border-red-200'
                             }`}>{status}</span>
-                            {isPengurus && p && status === 'Menunggu Verifikasi' && (
+                            {isPengurus && p && rep && status === 'Menunggu Verifikasi' && (
                               <>
-                                <button onClick={() => handleVerifyPayment(r, p, true)} className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-semibold">Terima</button>
-                                <button onClick={() => handleVerifyPayment(r, p, false)} className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-[11px] font-semibold">Tolak</button>
+                                <button onClick={() => handleVerifyPayment(rep, p, true)} className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-semibold">Terima</button>
+                                <button onClick={() => handleVerifyPayment(rep, p, false)} className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-[11px] font-semibold">Tolak</button>
                               </>
                             )}
                           </div>
@@ -1482,6 +1600,7 @@ export default function WargaKitaApp({
                 {modal.type === 'addComplaint' && 'Buat Laporan Warga'}
                 {modal.type === 'replyComplaint' && 'Balas Laporan Warga'}
                 {modal.type === 'rejectResident' && 'Tolak Pendaftaran Warga'}
+                {modal.type === 'deactivateResident' && 'Nonaktifkan Warga / Pindah Keluar'}
               </h2>
               <button onClick={() => setModal(null)} className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center">
                 <X className="w-5 h-5" />
@@ -1574,6 +1693,15 @@ export default function WargaKitaApp({
                         >
                           Salin
                         </button>
+                        {isPengurus && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetJoinCode(h)}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-bold"
+                          >
+                            Reset
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1589,9 +1717,20 @@ export default function WargaKitaApp({
                       ) : (
                         <ul className="space-y-1 text-xs">
                           {linked.map((acc) => (
-                            <li key={acc.id} className="flex items-center justify-between">
-                              <span className="font-semibold text-slate-800">{acc.full_name}</span>
-                              <span className="text-[10px] text-slate-500">{acc.email || acc.phone || ''}</span>
+                            <li key={acc.id} className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="font-semibold text-slate-800 block truncate">{acc.full_name}</span>
+                                <span className="text-[10px] text-slate-500">{acc.email || acc.phone || ''}</span>
+                              </div>
+                              {isPengurus && acc.id !== me.id && acc.role !== 'administrator' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setModal({ type: 'deactivateResident', resident: acc, household: h })}
+                                  className="shrink-0 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold"
+                                >
+                                  Nonaktifkan
+                                </button>
+                              )}
                             </li>
                           ))}
                         </ul>
@@ -1621,6 +1760,7 @@ export default function WargaKitaApp({
                             <select name="occupancy_status" defaultValue={h.occupancy_status} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white">
                               <option value="Pemilik">Pemilik</option>
                               <option value="Kontrak">Kontrak</option>
+                              <option value="Kosong">Kosong</option>
                             </select>
                           </div>
                           <div>
@@ -1628,6 +1768,20 @@ export default function WargaKitaApp({
                             <input name="kk_number" defaultValue={h.kk_number || ''} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
                           </div>
                         </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nama Pemilik Asli (Kontrak/Kosong)</label>
+                            <input name="owner_name" defaultValue={h.owner_name || ''} placeholder="Opsional" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">No. HP Pemilik Asli</label>
+                            <input name="owner_phone" defaultValue={h.owner_phone || ''} placeholder="0812-xxxx" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input type="checkbox" name="exclude_waste_fee" defaultChecked={Boolean(h.exclude_waste_fee) || h.occupancy_status === 'Kosong'} />
+                          Kecualikan iuran Sampah (kelola sendiri / rumah kosong)
+                        </label>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">Daftar Anggota Keluarga (pisahkan koma)</label>
                           <textarea name="family_members" rows={2} defaultValue={allMembers.join(', ')} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
@@ -1715,7 +1869,7 @@ export default function WargaKitaApp({
                     <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                       {payablePeriodOptions.map((per) => {
                         const checked = selectedPayPeriods.includes(per);
-                        const amt = getFeeForPeriod(per, rateHistory, fallbackFee);
+                        const amt = calculateHouseholdFee(per, rateHistory, feeComponents, myHousehold, fallbackFee).total;
                         return (
                           <label key={per} className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer text-xs ${checked ? 'bg-brand-50 border-brand-300' : 'bg-white border-slate-200'}`}>
                             <span className="flex items-center gap-2 font-semibold">
@@ -1755,23 +1909,87 @@ export default function WargaKitaApp({
               {modal.type === 'updateRate' && (
                 <form onSubmit={handleUpdateFeeRate} className="space-y-3">
                   <div className="bg-slate-50 rounded-xl p-3 text-xs text-slate-600">
-                    Tarif bulan ini ({formatPeriod(period)}): <strong className="text-slate-900">{formatRp(currentMonthFee)}</strong>.
-                    Perubahan hanya berlaku mulai bulan efektif yang Anda pilih — bulan sebelumnya tetap memakai tarif lama.
+                    Atur nominal tiap komponen iuran di bawah. Rumah <strong>Kosong</strong> atau yang mengelola sampah sendiri otomatis dikecualikan dari komponen bertanda <strong>Sampah</strong>.
+                  </div>
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {draftComponents.map((comp, idx) => (
+                      <div key={idx} className="p-2.5 rounded-xl border border-slate-200 bg-white space-y-2">
+                        <div className="grid grid-cols-5 gap-2">
+                          <input
+                            value={comp.name}
+                            onChange={(e) => {
+                              const next = [...draftComponents];
+                              next[idx] = { ...next[idx], name: e.target.value };
+                              setDraftComponents(next);
+                            }}
+                            placeholder="Nama komponen"
+                            className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={comp.amount}
+                            onChange={(e) => {
+                              const next = [...draftComponents];
+                              next[idx] = { ...next[idx], amount: Number(e.target.value) };
+                              setDraftComponents(next);
+                            }}
+                            className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-right"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-600">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={comp.is_active}
+                              onChange={(e) => {
+                                const next = [...draftComponents];
+                                next[idx] = { ...next[idx], is_active: e.target.checked };
+                                setDraftComponents(next);
+                              }}
+                            />
+                            Aktif
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={comp.is_waste}
+                              onChange={(e) => {
+                                const next = [...draftComponents];
+                                next[idx] = { ...next[idx], is_waste: e.target.checked };
+                                setDraftComponents(next);
+                              }}
+                            />
+                            Komponen Sampah
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDraftComponents((prev) => [...prev, { code: `komponen_${Date.now()}`, name: '', amount: 0, is_active: true, is_waste: false, sort_order: prev.length + 1 }])}
+                    className="w-full py-2 rounded-xl border border-dashed border-slate-300 text-slate-600 hover:bg-slate-50 text-xs font-semibold flex items-center justify-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Tambah Komponen Baru
+                  </button>
+                  <div className="bg-brand-50 rounded-xl p-3 flex items-center justify-between text-xs border border-brand-100">
+                    <span className="font-semibold text-brand-900">Total Iuran Standar</span>
+                    <span className="font-extrabold text-brand-800 text-sm">
+                      {formatRp(draftComponents.filter((c) => c.is_active).reduce((s, c) => s + (Number(c.amount) || 0), 0))}
+                    </span>
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Berlaku Mulai Bulan</label>
                     <input name="effective_from" type="month" required defaultValue={shiftPeriod(period, 1)} className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Nominal Iuran Baru (Rp)</label>
-                    <input name="amount" type="number" min={1000} step={1000} required placeholder="Contoh: 120000" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-                  </div>
-                  <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Alasan / Dasar Perubahan (Wajib Tercatat)</label>
-                    <textarea name="reason" rows={2} required placeholder="Contoh: Kesepakatan rapat warga 10 Jan 2027 untuk kenaikan biaya sampah" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                    <textarea name="reason" rows={2} required placeholder="Contoh: Penyesuaian rincian hasil rapat warga" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   </div>
                   <button type="submit" className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm">
-                    Simpan & Umumkan ke Warga
+                    Simpan Rincian & Umumkan ke Warga
                   </button>
                 </form>
               )}
@@ -1789,6 +2007,15 @@ export default function WargaKitaApp({
                       <p className="text-sm font-extrabold text-slate-900">
                         {h.previous_amount ? `${formatRp(h.previous_amount)} → ` : ''}{formatRp(h.amount)}
                       </p>
+                      {Array.isArray(h.breakdown) && h.breakdown.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {h.breakdown.filter((c) => c.is_active).map((c) => (
+                            <span key={c.code} className="text-[10px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                              {c.name}: {formatRp(c.amount)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <p className="text-slate-600 mt-1">{h.reason}</p>
                       <p className="text-[10px] text-slate-400 mt-1">Diubah oleh: {h.changed_by_name}</p>
                     </div>
@@ -1864,6 +2091,28 @@ export default function WargaKitaApp({
                   <p className="text-xs text-slate-600"><strong>{modal.complaint.location}:</strong> {modal.complaint.description}</p>
                   <textarea name="reply" rows={3} required defaultValue={modal.complaint.reply || ''} placeholder="Tulis tanggapan pengurus..." className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Tanggapan</button>
+                </form>
+              )}
+
+              {modal.type === 'deactivateResident' && (
+                <form onSubmit={(e) => handleDeactivateResident(e, modal.resident, modal.household)} className="space-y-3">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-700">
+                    Nonaktifkan akun <strong>{modal.resident.full_name}</strong> (Rumah {modal.household.house_number})?
+                    Riwayat iuran dan laporan lama tetap tersimpan utuh.
+                  </div>
+                  <textarea
+                    name="reason"
+                    rows={2}
+                    placeholder="Catatan (misal: Selesai masa kontrak Des 2026)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                  <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    <input type="checkbox" name="mark_vacant" defaultChecked={modal.household.occupancy_status === 'Kontrak'} className="mt-0.5" />
+                    <span>Sekaligus tandai Rumah <strong>{modal.household.house_number}</strong> sebagai <strong>Kosong</strong> (matikan iuran Sampah &amp; reset Kode Gabung Rumah agar penyewa lama tidak bisa masuk kembali).</span>
+                  </label>
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm">
+                    Konfirmasi Nonaktifkan
+                  </button>
                 </form>
               )}
 
