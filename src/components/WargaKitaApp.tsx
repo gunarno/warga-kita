@@ -38,6 +38,8 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { PushNotificationToggle } from '@/components/PushNotificationToggle';
+import { sendPushNotification } from '@/lib/pushClient';
 import {
   formatDate,
   formatPeriod,
@@ -327,6 +329,20 @@ export default function WargaKitaApp({
       message,
       target_tab,
       notif_type
+    });
+
+    const isPengurusOnly =
+      !recipient_id &&
+      (title === 'Konfirmasi Iuran Masuk' || title === 'Laporan Warga Baru');
+
+    sendPushNotification({
+      title,
+      body: message,
+      target: recipient_id ? 'user' : isPengurusOnly ? 'pengurus' : 'all',
+      recipientId: recipient_id,
+      url: '/',
+      tag: `wk-${target_tab}-${notif_type}`,
+      urgent: notif_type === 'danger'
     });
   }
 
@@ -1986,6 +2002,7 @@ export default function WargaKitaApp({
                   <input name="family_members" defaultValue={me.family_members.join(', ')} placeholder="Anggota keluarga (pisahkan koma)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <input name="vehicles" defaultValue={me.vehicles.join(', ')} placeholder="Kendaraan & plat nomor (pisahkan koma)" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                   <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">Simpan Profil</button>
+                  <PushNotificationToggle onToast={showToast} />
                   <div className="pt-3 mt-2 border-t border-slate-200 space-y-2">
                     <p className="text-xs font-bold text-slate-800">Ubah Password Akun Saya</p>
                     <div className="flex gap-2">

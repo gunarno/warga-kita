@@ -42,6 +42,18 @@ export default function PendingScreen({ profile }: { profile: Profile }) {
       return;
     }
 
+    fetch('/api/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Pengajuan Pengaktifan Ulang',
+        body: `${profile.full_name} (${profile.house_number}) mengajukan aktivasi kembali akunnya.`,
+        target: 'pengurus',
+        url: '/',
+        tag: 'wk-reactivation'
+      })
+    }).catch(() => {});
+
     setStatus('pending');
     setSuccess('Pengajuan pengaktifan kembali sudah dikirim ke Pengurus RT.');
     setSubmitting(false);
