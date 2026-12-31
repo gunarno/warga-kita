@@ -10,7 +10,7 @@ import {
 } from '@/lib/pushClient';
 
 interface Props {
-  onToast?: (msg: string, tone?: 'success' | 'danger' | 'info') => void;
+  onToast?: (msg: string, tone?: 'warning' | 'danger' | 'success' | 'dark') => void;
 }
 
 export function PushNotificationToggle({ onToast }: Props) {
@@ -56,7 +56,7 @@ export function PushNotificationToggle({ onToast }: Props) {
       if (enabled) {
         await unsubscribeFromPush();
         setEnabled(false);
-        onToast?.('Notifikasi HP dimatikan di perangkat ini.', 'info');
+        onToast?.('Notifikasi HP dimatikan di perangkat ini.', 'dark');
       } else {
         await subscribeToPush();
         setEnabled(true);
