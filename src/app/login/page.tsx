@@ -35,33 +35,8 @@ export default function LoginPage() {
       if (mode === 'login') {
         const { error: err } = await supabase.auth.signInWithPassword({ email, password });
         if (err) throw err;
-        router.push('/');
-        router.refresh();
+        router.replace('/');
       } else {
-        const cleanHouse = houseNumber.trim().toUpperCase();
-        const cleanKK = kkNumber.trim();
-        const cleanCode = joinCode.trim().toUpperCase();
-
-        if (regMode === 'new_house' && !/^[A-Z]+-[0-9]{2}$/.test(cleanHouse)) {
-          throw new Error('Format nomor rumah harus HURUF KAPITAL-2 digit angka (contoh: A-01, A-17, atau ABC-01).');
-        }
-
-        const { data: check } = await supabase.rpc('check_registration_availability', {
-          p_house_number: regMode === 'new_house' ? cleanHouse : '',
-          p_kk_number: regMode === 'new_house' ? cleanKK : '',
-          p_join_code: regMode === 'join_house' ? cleanCode : ''
-        });
-
-        if (regMode === 'new_house' && check?.house_exists) {
-          throw new Error(`Nomor rumah ${cleanHouse} sudah terdaftar. Pilih tab Gabung Rumah dan masukkan Kode Gabung dari anggota keluarga Anda.`);
-        }
-        if (regMode === 'new_house' && cleanKK && check?.kk_exists) {
-          throw new Error('Nomor KK tersebut sudah terdaftar. Pilih tab Gabung Rumah untuk bergabung ke rumah yang sama.');
-        }
-        if (regMode === 'join_house' && !check?.join_code_valid) {
-          throw new Error('Kode Gabung Rumah tidak ditemukan. Periksa kembali kode dari anggota keluarga Anda.');
-        }
-
         const { error: err } = await supabase.auth.signUp({
           email,
           password,
@@ -176,9 +151,7 @@ export default function LoginPage() {
                       <input
                         required
                         value={houseNumber}
-                        onChange={(e) => setHouseNumber(e.target.value.toUpperCase())}
-                        pattern="^[A-Z]+-[0-9]{2}$"
-                        title="Contoh: A-01, A-17, atau ABC-01"
+                        onChange={(e) => setHouseNumber(e.target.value)}
                         placeholder="A-01"
                         className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
                       />
