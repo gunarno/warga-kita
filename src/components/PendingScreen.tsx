@@ -1,7 +1,8 @@
 'use client';
 
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Clock, Home, LogOut, RefreshCw, UserX, XCircle } from 'lucide-react';
+import { Clock, Home, Loader2, LogOut, RefreshCw, Send, UserX, XCircle } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import type { Profile } from '@/types/database';
 
@@ -9,13 +10,41 @@ export default function PendingScreen({ profile }: { profile: Profile }) {
   const router = useRouter();
   const supabase = createClient();
   const rtName = process.env.NEXT_PUBLIC_RT_NAME || 'RT 04 / RW 02 · Griya Asri';
-  const isRejected = profile.account_status === 'rejected';
-  const isInactive = profile.account_status === 'inactive';
+
+  const [status, setStatus] = useState(profile.account_status || 'pending');
+  const [note, setNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const isRejected = status === 'rejected';
+  const isInactive = status === 'inactive';
 
   async function handleLogout() {
     await supabase.auth.signOut();
     router.push('/login');
     router.refresh();
+  }
+
+  async function handleRequestReactivation(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setError('');
+    setSuccess('');
+
+    const { error: err } = await supabase.rpc('request_reactivation', {
+      p_note: note.trim() || null
+    });
+
+    if (err) {
+      setError(err.message || 'Gagal mengirim pengajuan pengaktifan ulang.');
+      setSubmitting(false);
+      return;
+    }
+
+    setStatus('pending');
+    setSuccess('Pengajuan pengaktifan kembali sudah dikirim ke Pengurus RT.');
+    setSubmitting(false);
   }
 
   return (
@@ -41,8 +70,8 @@ export default function PendingScreen({ profile }: { profile: Profile }) {
             {isRejected
               ? 'Mohon maaf, Pengurus RT belum dapat menyetujui akses akun ini.'
               : isInactive
-                ? 'Akun ini telah dinonaktifkan oleh Pengurus RT (misalnya karena sudah pindah keluar atau selesai masa kontrak). Hubungi Pengurus RT jika ada kekeliruan.'
-                : 'Seperti alur lapor RT, akun warga baru perlu diverifikasi terlebih dahulu oleh Pengurus RT sebelum dapat mengakses data lingkungan.'}
+                ? 'Akun ini telah dinonaktifkan oleh Pengurus RT. Jika Anda kembali menghuni lingkungan RT, silakan ajukan pengaktifan kembali di bawah.'
+                : 'Akun Anda sedang menunggu verifikasi dari Pengurus RT sebelum dapat mengakses data lingkungan.'}
           </p>
         </div>
 
@@ -63,10 +92,44 @@ export default function PendingScreen({ profile }: { profile: Profile }) {
           )}
           {isInactive && profile.deactivated_reason && (
             <p className="pt-1.5 border-t border-slate-200 text-slate-700">
-              <span className="font-semibold">Catatan:</span> {profile.deactivated_reason}
+              <span className="font-semibold">Catatan Nonaktif:</span> {profile.deactivated_reason}
             </p>
           )}
         </div>
+
+        {error && (
+          <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 text-left">
+            {error}
+          </div>
+        )}
+        {success && (
+          <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800 text-left">
+            {success}
+          </div>
+        )}
+
+        {isInactive && (
+          <form onSubmit={handleRequestReactivation} className="mb-4 text-left space-y-2.5">
+            <label className="block text-xs font-bold text-slate-700">
+              Ajukan Pengaktifan Kembali ke Pengurus RT
+            </label>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={2}
+              placeholder="Catatan singkat (misal: Kontrak diperpanjang di rumah ini)"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 px-4 rounded-xl bg-brand-700 hover:bg-brand-800 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+              Kirim Pengajuan Aktifkan Kembali
+            </button>
+          </form>
+        )}
 
         <div className="flex gap-2.5">
           {!isInactive && (

@@ -39,6 +39,8 @@ export interface Profile {
   rejection_reason?: string | null;
   deactivated_reason?: string | null;
   deactivated_at?: string | null;
+  reactivation_note?: string | null;
+  reactivation_requested_at?: string | null;
   full_name: string;
   house_number: string;
   kk_number: string | null;

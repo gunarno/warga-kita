@@ -713,6 +713,10 @@ export default function WargaKitaApp({
       .update({
         account_status: 'approved',
         rejection_reason: null,
+        deactivated_reason: null,
+        deactivated_at: null,
+        reactivation_note: null,
+        reactivation_requested_at: null,
         approved_by: me.id,
         approved_at: new Date().toISOString()
       })
@@ -1149,8 +1153,18 @@ export default function WargaKitaApp({
                     {pendingResidents.map((r) => (
                       <div key={r.id} className="bg-white rounded-xl p-3.5 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <p className="font-bold text-sm text-slate-900 truncate">{r.full_name} · Rumah {r.house_number}</p>
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <p className="font-bold text-sm text-slate-900 truncate">{r.full_name} · Rumah {r.house_number}</p>
+                            {r.reactivation_requested_at && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Pengaktifan Ulang
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500 truncate">{r.email || '-'} · {r.phone || '-'} · {r.occupancy_status}</p>
+                          {r.reactivation_note && (
+                            <p className="text-[11px] text-indigo-700 mt-0.5">Catatan: {r.reactivation_note}</p>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button
