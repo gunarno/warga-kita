@@ -140,3 +140,14 @@ export interface EmergencyAlert {
   status: 'aktif' | 'aman';
   created_at: string;
 }
+
+export interface BankAccount {
+  id: string;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  is_active: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+}
