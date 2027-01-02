@@ -132,7 +132,7 @@ export default function WargaKitaApp({
   const [selectedPeriod, setSelectedPeriod] = useState<string>(period);
   const [keuanganSubTab, setKeuanganSubTab] = useState<'iuran' | 'kas'>('iuran');
   const [infoSubTab, setInfoSubTab] = useState<'pengumuman' | 'agenda'>('pengumuman');
-  const [wargaFilter, setWargaFilter] = useState<'semua' | 'Pemilik' | 'Kontrak' | 'Kosong'>('semua');
+  const [wargaFilter, setWargaFilter] = useState<'semua' | 'Pemilik' | 'Kontrak' | 'Kosong' | 'Pengurus'>('semua');
   const [wargaSearch, setWargaSearch] = useState('');
   const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
   const [selectedPayPeriods, setSelectedPayPeriods] = useState<string[]>([period]);
@@ -971,8 +971,13 @@ export default function WargaKitaApp({
 
   const filteredHouseholds = households.filter((h) => {
     const q = wargaSearch.trim().toLowerCase();
-    const okStatus = wargaFilter === 'semua' || h.occupancy_status === wargaFilter;
     const linked = approvedResidents.filter((r) => r.household_id === h.id || r.house_number.toUpperCase() === h.house_number.toUpperCase());
+    const okStatus =
+      wargaFilter === 'semua'
+        ? true
+        : wargaFilter === 'Pengurus'
+        ? isPengurus && linked.some((r) => r.role === 'pengurus' || r.role === 'administrator')
+        : h.occupancy_status === wargaFilter;
     const okQuery =
       !q ||
       h.house_number.toLowerCase().includes(q) ||
@@ -985,7 +990,12 @@ export default function WargaKitaApp({
 
   const filteredResidents = approvedResidents.filter((r) => {
     const q = wargaSearch.trim().toLowerCase();
-    const okStatus = wargaFilter === 'semua' || r.occupancy_status === wargaFilter;
+    const okStatus =
+      wargaFilter === 'semua'
+        ? true
+        : wargaFilter === 'Pengurus'
+        ? isPengurus && (r.role === 'pengurus' || r.role === 'administrator')
+        : r.occupancy_status === wargaFilter;
     const okQuery =
       !q ||
       r.full_name.toLowerCase().includes(q) ||
@@ -1329,6 +1339,17 @@ export default function WargaKitaApp({
                     {f === 'semua' ? 'Semua Hunian' : f}
                   </button>
                 ))}
+                {isPengurus && (
+                  <button
+                    onClick={() => setWargaFilter('Pengurus')}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap flex items-center gap-1 ${
+                      wargaFilter === 'Pengurus' ? 'bg-indigo-700 text-white' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Pengurus & Admin
+                  </button>
+                )}
               </div>
 
               <div className="grid sm:grid-cols-2 gap-3">
@@ -1357,7 +1378,19 @@ export default function WargaKitaApp({
                             {h.occupancy_status}
                           </span>
                         </div>
-                        <p className="text-[11px] text-brand-700 font-semibold mt-0.5">Kepala Keluarga</p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <p className="text-[11px] text-brand-700 font-semibold">Kepala Keluarga</p>
+                          {isPengurus && linked.some((r) => r.role === 'administrator') && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                              Administrator
+                            </span>
+                          )}
+                          {isPengurus && linked.some((r) => r.role === 'pengurus') && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                              Pengurus
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 mt-0.5">
                           {memberCount} anggota keluarga · {linked.length} akun terhubung
                         </p>
@@ -1849,7 +1882,19 @@ export default function WargaKitaApp({
                           {linked.map((acc) => (
                             <li key={acc.id} className="flex items-center justify-between gap-2">
                               <div className="min-w-0">
-                                <span className="font-semibold text-slate-800 block truncate">{acc.full_name}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-semibold text-slate-800 truncate">{acc.full_name}</span>
+                                  {isPengurus && acc.role === 'administrator' && (
+                                    <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                                      Administrator
+                                    </span>
+                                  )}
+                                  {isPengurus && acc.role === 'pengurus' && (
+                                    <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                                      Pengurus
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="text-[10px] text-slate-500">{acc.email || acc.phone || ''}</span>
                               </div>
                               {isPengurus && (
