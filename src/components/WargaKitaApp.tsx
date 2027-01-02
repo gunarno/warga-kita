@@ -139,6 +139,7 @@ export default function WargaKitaApp({
   const [wargaSearch, setWargaSearch] = useState('');
   const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
   const [selectedPayPeriods, setSelectedPayPeriods] = useState<string[]>([period]);
+  const [extraPayPeriods, setExtraPayPeriods] = useState<string[]>([]);
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [proofUploading, setProofUploading] = useState(false);
   const [proofViewUrl, setProofViewUrl] = useState<string | null>(null);
@@ -426,6 +427,7 @@ export default function WargaKitaApp({
     } else {
       setSelectedPayPeriods([selectedPeriod]);
     }
+    setExtraPayPeriods([]);
     setProofFile(null);
     setModal({ type: 'payConfirm' });
   }
@@ -1078,14 +1080,40 @@ export default function WargaKitaApp({
   const myArrears = arrearsByResident.get(me.id) || { periods: [], total: 0 };
   const pctLunas = residents.length ? Math.round((feeCountsSelected.lunas / residents.length) * 100) : 0;
 
-  // Periode yang bisa dicentang saat konfirmasi transfer rapel
+  // Periode yang bisa dicentang saat konfirmasi transfer rapel / bayar di muka
   const payablePeriodOptions = useMemo(() => {
-    const set = new Set<string>([...activePeriodsUpToNow, selectedPeriod, shiftPeriod(period, 1)]);
+    const set = new Set<string>([
+      ...activePeriodsUpToNow,
+      selectedPeriod,
+      shiftPeriod(period, 1),
+      ...extraPayPeriods
+    ]);
     return Array.from(set).sort().filter((per) => {
       const p = paymentLookup.get(`${me.id}:${per}`);
       return p?.status !== 'Lunas';
     });
-  }, [activePeriodsUpToNow, selectedPeriod, period, paymentLookup, me.id]);
+  }, [activePeriodsUpToNow, selectedPeriod, period, extraPayPeriods, paymentLookup, me.id]);
+
+  const nextPayPeriodToAdd = useMemo(() => {
+    const all = [...payablePeriodOptions, ...extraPayPeriods].sort();
+    let candidate = shiftPeriod(all.length > 0 ? all[all.length - 1] : period, 1);
+    for (let i = 0; i < 24; i++) {
+      const p = paymentLookup.get(`${me.id}:${candidate}`);
+      if (p?.status !== 'Lunas') break;
+      candidate = shiftPeriod(candidate, 1);
+    }
+    return candidate;
+  }, [payablePeriodOptions, extraPayPeriods, period, paymentLookup, me.id]);
+
+  function handleAddNextPayPeriod() {
+    if (extraPayPeriods.length >= 24) {
+      showToast('Maksimal 24 bulan tambahan sekaligus.', 'warning');
+      return;
+    }
+    const nextPer = nextPayPeriodToAdd;
+    setExtraPayPeriods((prev) => (prev.includes(nextPer) ? prev : [...prev, nextPer].sort()));
+    setSelectedPayPeriods((prev) => (prev.includes(nextPer) ? prev : [...prev, nextPer].sort()));
+  }
 
   const totalSelectedPayAmount = useMemo(
     () => selectedPayPeriods.reduce((s, per) => s + calculateHouseholdFee(per, rateHistory, feeComponents, myHousehold, fallbackFee).total, 0),
@@ -2182,6 +2210,14 @@ export default function WargaKitaApp({
                         );
                       })}
                     </div>
+                    <button
+                      type="button"
+                      onClick={handleAddNextPayPeriod}
+                      className="mt-2 w-full py-2 rounded-xl border border-dashed border-brand-300 bg-brand-50/50 hover:bg-brand-50 text-brand-700 text-xs font-bold flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Bulan Berikutnya ({formatPeriod(nextPayPeriodToAdd)})
+                    </button>
                   </div>
                   <div className="bg-slate-50 rounded-xl p-3 flex items-center justify-between text-xs">
                     <span className="text-slate-600">Total Transfer ({selectedPayPeriods.length} bln)</span>
