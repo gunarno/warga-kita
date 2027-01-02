@@ -307,9 +307,43 @@ export default function WargaKitaApp({
     return map;
   }, [residents, households, arrearsByHousehold, activePeriodsUpToNow, paymentLookup, rateHistory, feeComponents, fallbackFee]);
 
+  const pendingVerificationGroups = useMemo(() => {
+    const pending = payments.filter((p) => p.status === 'Menunggu Verifikasi');
+    const map = new Map<string, FeePayment[]>();
+    for (const pay of pending) {
+      const key = pay.proof_path
+        ? `${pay.resident_id}|proof:${pay.proof_path}`
+        : `${pay.resident_id}|${pay.method}|${pay.note || ''}|${(pay.created_at || '').slice(0, 16)}`;
+      const arr = map.get(key) || [];
+      arr.push(pay);
+      map.set(key, arr);
+    }
+    return Array.from(map.entries()).map(([key, items]) => {
+      const sorted = [...items].sort((a, b) => a.period.localeCompare(b.period));
+      const first = sorted[0];
+      const resident = residents.find((r) => r.id === first.resident_id) || null;
+      const household =
+        households.find(
+          (h) =>
+            h.id === first.household_id ||
+            (resident && (h.id === resident.household_id || h.house_number.toUpperCase() === resident.house_number.toUpperCase()))
+        ) || null;
+      return {
+        key,
+        resident,
+        household,
+        items: sorted,
+        totalAmount: sorted.reduce((sum, x) => sum + Number(x.amount || 0), 0),
+        method: first.method,
+        note: first.note,
+        proofPayment: sorted.find((x) => x.proof_path) || null
+      };
+    });
+  }, [payments, residents, households]);
+
   const totalPendingVerif = useMemo(() => {
-    return payments.filter((p) => p.status === 'Menunggu Verifikasi').length;
-  }, [payments]);
+    return pendingVerificationGroups.length;
+  }, [pendingVerificationGroups]);
 
   const feeCountsSelected = useMemo(() => {
     let lunas = 0;
@@ -529,15 +563,23 @@ export default function WargaKitaApp({
     setProofViewLoading(false);
   }
 
-  async function handleVerifyPayment(resident: Profile, payment: FeePayment, approve: boolean) {
+  async function handleVerifyPaymentGroup(resident: Profile, groupPayments: FeePayment[], approve: boolean) {
+    const ids = groupPayments.map((x) => x.id);
+    if (ids.length === 0) return;
+
     const newStatus = approve ? 'Lunas' : 'Ditolak';
     const { error } = await supabase
       .from('fee_payments')
       .update({ status: newStatus, verified_by: me.id, verified_at: new Date().toISOString() })
-      .eq('id', payment.id);
+      .in('id', ids);
     if (error) return showToast('Gagal memproses verifikasi.', 'danger');
 
-    setPayments((prev) => prev.map((p) => (p.id === payment.id ? { ...p, status: newStatus } : p)));
+    const idSet = new Set(ids);
+    setPayments((prev) => prev.map((p) => (idSet.has(p.id) ? { ...p, status: newStatus } : p)));
+
+    const sorted = [...groupPayments].sort((a, b) => a.period.localeCompare(b.period));
+    const periodLabels = sorted.map((x) => formatPeriod(x.period)).join(', ');
+    const totalAmount = sorted.reduce((sum, x) => sum + Number(x.amount || 0), 0);
 
     if (approve) {
       const { data: tx } = await supabase
@@ -546,8 +588,8 @@ export default function WargaKitaApp({
           tx_date: new Date().toISOString().slice(0, 10),
           type: 'masuk',
           category: 'Iuran Warga',
-          description: `Iuran ${formatPeriod(payment.period)} — ${resident.full_name} (${resident.house_number})`,
-          amount: payment.amount,
+          description: `Iuran ${periodLabels} — ${resident.full_name} (${resident.house_number})`,
+          amount: totalAmount,
           created_by: me.id
         })
         .select()
@@ -555,22 +597,29 @@ export default function WargaKitaApp({
       if (tx) setTransactions((prev) => [tx as Transaction, ...prev]);
       await pushNotification(
         'Iuran Diverifikasi',
-        `Pembayaran iuran ${formatPeriod(payment.period)} (${resident.house_number}) LUNAS.`,
+        `Pembayaran iuran ${periodLabels} (${resident.house_number}, ${formatRp(totalAmount)}) LUNAS.`,
         'keuangan',
         'brand',
         resident.id
       );
-      showToast(`Iuran ${resident.house_number} (${formatPeriod(payment.period)}) diterima`, 'success');
+      showToast(`Iuran ${resident.house_number} (${sorted.length} bln · ${formatRp(totalAmount)}) diterima`, 'success');
     } else {
       await pushNotification(
         'Verifikasi Ditolak',
-        `Mohon periksa kembali konfirmasi iuran ${formatPeriod(payment.period)} (${resident.house_number}).`,
+        `Mohon periksa kembali konfirmasi iuran ${periodLabels} (${resident.house_number}).`,
         'keuangan',
         'warning',
         resident.id
       );
-      showToast(`Verifikasi ${resident.house_number} ditolak`, 'warning');
+      showToast(`Verifikasi ${resident.house_number} (${sorted.length} bln) ditolak`, 'warning');
     }
+  }
+
+  async function handleVerifyPayment(resident: Profile, payment: FeePayment, approve: boolean) {
+    const matchedGroup = pendingVerificationGroups.find((g) =>
+      g.items.some((x) => x.id === payment.id)
+    );
+    await handleVerifyPaymentGroup(resident, matchedGroup ? matchedGroup.items : [payment], approve);
   }
 
   async function handleUpdateFeeRate(e: React.FormEvent<HTMLFormElement>) {
@@ -1586,6 +1635,74 @@ export default function WargaKitaApp({
                       >
                         Bayar / Rapel Iuran
                       </button>
+                    </div>
+                  )}
+
+                  {/* Antrean Verifikasi Lintas Bulan (Gabung Rapel -> 1 Baris Uang Masuk) */}
+                  {isPengurus && pendingVerificationGroups.length > 0 && (
+                    <div className="bg-amber-50/90 border border-amber-200 rounded-2xl p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-extrabold text-amber-900">
+                          Antrean Verifikasi Transfer ({pendingVerificationGroups.length})
+                        </p>
+                        <span className="text-[10px] font-semibold text-amber-700">
+                          Rapel otomatis digabung jadi 1 Uang Masuk
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {pendingVerificationGroups.map((g) => {
+                          const houseLabel = g.household?.house_number || g.resident?.house_number || '-';
+                          const nameLabel = g.resident?.full_name || g.household?.head_name || 'Warga';
+                          const periodsText = g.items.map((x) => formatPeriod(x.period)).join(', ');
+                          return (
+                            <div
+                              key={g.key}
+                              className="bg-white rounded-xl p-3 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900">
+                                  Rumah {houseLabel} · {nameLabel}
+                                  {g.items.length > 1 && (
+                                    <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-50 text-brand-700">
+                                      Rapel {g.items.length} bln
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-slate-600 mt-0.5">
+                                  {periodsText} · <strong>{formatRp(g.totalAmount)}</strong> ({g.method})
+                                </p>
+                                {g.note && <p className="text-[10px] text-slate-400 truncate">{g.note}</p>}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 justify-end">
+                                {g.proofPayment && (
+                                  <button
+                                    onClick={() => handleOpenProofModal(g.proofPayment!, `Rumah ${houseLabel} · ${periodsText}`)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-semibold flex items-center gap-1"
+                                  >
+                                    <ImageIcon className="w-3 h-3" /> Bukti
+                                  </button>
+                                )}
+                                {g.resident && (
+                                  <>
+                                    <button
+                                      onClick={() => handleVerifyPaymentGroup(g.resident!, g.items, true)}
+                                      className="px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-bold"
+                                    >
+                                      Terima{g.items.length > 1 ? ` (${g.items.length} bln)` : ''}
+                                    </button>
+                                    <button
+                                      onClick={() => handleVerifyPaymentGroup(g.resident!, g.items, false)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-semibold"
+                                    >
+                                      Tolak
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
