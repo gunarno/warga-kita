@@ -35,11 +35,14 @@ import {
   ChevronRight,
   History,
   Settings2,
-  AlertCircle
+  AlertCircle,
+  Image as ImageIcon,
+  Upload
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { PushNotificationToggle } from '@/components/PushNotificationToggle';
 import { sendPushNotification } from '@/lib/pushClient';
+import { compressImageToJpeg, formatKb } from '@/lib/imageCompress';
 import {
   formatDate,
   formatPeriod,
@@ -136,6 +139,11 @@ export default function WargaKitaApp({
   const [wargaSearch, setWargaSearch] = useState('');
   const [layananFilter, setLayananFilter] = useState<'semua' | ComplaintStatus>('semua');
   const [selectedPayPeriods, setSelectedPayPeriods] = useState<string[]>([period]);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofUploading, setProofUploading] = useState(false);
+  const [proofViewUrl, setProofViewUrl] = useState<string | null>(null);
+  const [proofViewLoading, setProofViewLoading] = useState(false);
+  const [proofViewError, setProofViewError] = useState('');
   const [tempPassword, setTempPassword] = useState('');
   const [newOwnPassword, setNewOwnPassword] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
@@ -149,6 +157,7 @@ export default function WargaKitaApp({
     | { type: 'householdDetail'; household: Household }
     | { type: 'editProfile' }
     | { type: 'payConfirm' }
+    | { type: 'viewProof'; payment: FeePayment; label: string }
     | { type: 'updateRate' }
     | { type: 'rateHistory' }
     | { type: 'addTx' }
@@ -417,6 +426,7 @@ export default function WargaKitaApp({
     } else {
       setSelectedPayPeriods([selectedPeriod]);
     }
+    setProofFile(null);
     setModal({ type: 'payConfirm' });
   }
 
@@ -430,32 +440,91 @@ export default function WargaKitaApp({
     const method = String(fd.get('method'));
     const note = String(fd.get('note') || '').trim();
 
-    const rows = selectedPayPeriods.map((per) => ({
-      resident_id: me.id,
-      household_id: myHousehold?.id || null,
-      period: per,
-      amount: calculateHouseholdFee(per, rateHistory, feeComponents, myHousehold, fallbackFee).total,
-      method,
-      note: selectedPayPeriods.length > 1 ? `${note} (Rapel ${selectedPayPeriods.length} bln)` : note,
-      status: 'Menunggu Verifikasi'
-    }));
+    setProofUploading(true);
+    let uploadedProofPath: string | null = null;
 
-    const { data, error } = await supabase.from('fee_payments').insert(rows).select();
-    if (error) return showToast('Gagal mengirim konfirmasi.', 'danger');
+    try {
+      if (proofFile) {
+        if (proofFile.size > 5 * 1024 * 1024) {
+          showToast('Ukuran file terlalu besar (maks. 5 MB sebelum kompresi).', 'warning');
+          setProofUploading(false);
+          return;
+        }
+        const compressed = await compressImageToJpeg(proofFile, 1200, 0.72);
+        const safePeriod = selectedPayPeriods.join('_');
+        const path = `${me.id}/${safePeriod}_${Date.now()}.jpg`;
+        const { error: uploadErr } = await supabase.storage
+          .from('payment-proofs')
+          .upload(path, compressed.blob, {
+            contentType: 'image/jpeg',
+            upsert: false
+          });
+        if (uploadErr) {
+          showToast(`Gagal mengunggah bukti transfer: ${uploadErr.message}`, 'danger');
+          setProofUploading(false);
+          return;
+        }
+        uploadedProofPath = path;
+      }
 
-    const inserted = (data || []) as FeePayment[];
-    setPayments((prev) => [...inserted, ...prev]);
+      const rows = selectedPayPeriods.map((per) => ({
+        resident_id: me.id,
+        household_id: myHousehold?.id || null,
+        period: per,
+        amount: calculateHouseholdFee(per, rateHistory, feeComponents, myHousehold, fallbackFee).total,
+        method,
+        note: selectedPayPeriods.length > 1 ? `${note} (Rapel ${selectedPayPeriods.length} bln)` : note,
+        proof_path: uploadedProofPath,
+        status: 'Menunggu Verifikasi'
+      }));
 
-    const labelList = selectedPayPeriods.map((p) => formatPeriod(p)).join(', ');
-    await pushNotification(
-      'Konfirmasi Iuran Masuk',
-      `${me.full_name} (${me.house_number}) konfirmasi ${selectedPayPeriods.length} bulan (${labelList}) via ${method}.`,
-      'keuangan',
-      'warning',
-      null
-    );
-    setModal(null);
-    showToast(`Konfirmasi ${selectedPayPeriods.length} bulan dikirim ke bendahara`, 'success');
+      const { data, error } = await supabase.from('fee_payments').insert(rows).select();
+      if (error) {
+        if (uploadedProofPath) {
+          await supabase.storage.from('payment-proofs').remove([uploadedProofPath]);
+        }
+        showToast('Gagal mengirim konfirmasi.', 'danger');
+        return;
+      }
+
+      const inserted = (data || []) as FeePayment[];
+      setPayments((prev) => [...inserted, ...prev]);
+
+      const labelList = selectedPayPeriods.map((p) => formatPeriod(p)).join(', ');
+      await pushNotification(
+        'Konfirmasi Iuran Masuk',
+        `${me.full_name} (${me.house_number}) konfirmasi ${selectedPayPeriods.length} bulan (${labelList}) via ${method}${uploadedProofPath ? ' + bukti transfer' : ''}.`,
+        'keuangan',
+        'warning',
+        null
+      );
+      setProofFile(null);
+      setModal(null);
+      showToast(`Konfirmasi ${selectedPayPeriods.length} bulan dikirim ke bendahara`, 'success');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Gagal memproses lampiran bukti transfer.', 'danger');
+    } finally {
+      setProofUploading(false);
+    }
+  }
+
+  async function handleOpenProofModal(payment: FeePayment, label: string) {
+    if (!payment.proof_path) return;
+    setProofViewUrl(null);
+    setProofViewError('');
+    setProofViewLoading(true);
+    setModal({ type: 'viewProof', payment, label });
+
+    const { data, error } = await supabase.storage
+      .from('payment-proofs')
+      .createSignedUrl(payment.proof_path, 300);
+
+    if (error || !data?.signedUrl) {
+      setProofViewError('Gagal memuat bukti transfer. Pastikan izin akses aktif.');
+    } else {
+      setProofViewUrl(data.signedUrl);
+    }
+    setProofViewLoading(false);
   }
 
   async function handleVerifyPayment(resident: Profile, payment: FeePayment, approve: boolean) {
@@ -1557,6 +1626,14 @@ export default function WargaKitaApp({
                               status === 'Menunggu Verifikasi' ? 'bg-amber-50 text-amber-700 border-amber-200' :
                               'bg-red-50 text-red-700 border-red-200'
                             }`}>{status}</span>
+                            {p?.proof_path && (isPengurus || p.resident_id === me.id) && (
+                              <button
+                                onClick={() => handleOpenProofModal(p, `Rumah ${h.house_number} · ${formatPeriod(p.period)}`)}
+                                className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-semibold flex items-center gap-1"
+                              >
+                                <ImageIcon className="w-3 h-3" /> Bukti
+                              </button>
+                            )}
                             {isPengurus && p && rep && status === 'Menunggu Verifikasi' && (
                               <>
                                 <button onClick={() => handleVerifyPayment(rep, p, true)} className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-semibold">Terima</button>
@@ -1754,6 +1831,7 @@ export default function WargaKitaApp({
                 {modal.type === 'householdDetail' && `Rumah ${modal.household.house_number} — ${modal.household.head_name}`}
                 {modal.type === 'editProfile' && 'Profil Warga Saya'}
                 {modal.type === 'payConfirm' && 'Konfirmasi Transfer Iuran (Rapel)'}
+                {modal.type === 'viewProof' && 'Bukti Transfer Iuran'}
                 {modal.type === 'updateRate' && 'Ubah Tarif Iuran Bulanan'}
                 {modal.type === 'rateHistory' && 'Riwayat Perubahan Tarif Iuran'}
                 {modal.type === 'addTx' && 'Catat Transaksi Kas RT'}
@@ -2116,10 +2194,78 @@ export default function WargaKitaApp({
                     <option value="Tunai">Tunai ke Bendahara</option>
                   </select>
                   <input name="note" required defaultValue={`a.n. ${me.full_name}`} placeholder="Nama pengirim / catatan" className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-                  <button type="submit" className="w-full py-2.5 rounded-xl bg-brand-700 text-white font-bold text-sm">
-                    Kirim Konfirmasi Pembayaran
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-slate-700 block">
+                      Lampiran Bukti Transfer <span className="font-normal text-slate-400">(opsional, otomatis dikompresi)</span>
+                    </label>
+                    <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer text-xs text-slate-600">
+                      <span className="flex items-center gap-2 truncate">
+                        <Upload className="w-4 h-4 text-brand-700 shrink-0" />
+                        <span className="truncate">
+                          {proofFile ? `${proofFile.name} (${formatKb(proofFile.size)})` : 'Pilih foto / screenshot transfer (JPG/PNG/WebP)'}
+                        </span>
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          setProofFile(f);
+                        }}
+                      />
+                    </label>
+                    {proofFile && (
+                      <button
+                        type="button"
+                        onClick={() => setProofFile(null)}
+                        className="text-[11px] font-semibold text-red-600 hover:underline"
+                      >
+                        Hapus lampiran
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={proofUploading}
+                    className="w-full py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 disabled:opacity-60 text-white font-bold text-sm"
+                  >
+                    {proofUploading ? 'Mengompresi & Mengirim...' : 'Kirim Konfirmasi Pembayaran'}
                   </button>
                 </form>
+              )}
+
+              {modal.type === 'viewProof' && (
+                <div className="space-y-3">
+                  <div className="bg-slate-50 rounded-xl p-3 text-xs space-y-0.5">
+                    <p className="font-bold text-slate-900">{modal.label}</p>
+                    <p className="text-slate-600">
+                      {modal.payment.method} · <strong>{formatRp(modal.payment.amount)}</strong> · Status: <strong>{modal.payment.status}</strong>
+                    </p>
+                    {modal.payment.note && <p className="text-slate-500">Catatan: {modal.payment.note}</p>}
+                  </div>
+                  {proofViewLoading ? (
+                    <div className="py-12 text-center text-xs text-slate-500">Memuat bukti transfer...</div>
+                  ) : proofViewError ? (
+                    <div className="py-8 text-center text-xs text-red-600 bg-red-50 rounded-xl p-3">{proofViewError}</div>
+                  ) : proofViewUrl ? (
+                    <div className="space-y-2">
+                      <img
+                        src={proofViewUrl}
+                        alt="Bukti Transfer Iuran"
+                        className="w-full max-h-[60vh] object-contain rounded-xl border border-slate-200 bg-slate-50"
+                      />
+                      <a
+                        href={proofViewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block w-full text-center py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold"
+                      >
+                        Buka Ukuran Penuh
+                      </a>
+                    </div>
+                  ) : null}
+                </div>
               )}
 
               {modal.type === 'updateRate' && (
