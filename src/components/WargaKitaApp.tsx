@@ -452,14 +452,13 @@ export default function WargaKitaApp({
 
   function openPayConfirmModal() {
     const myArrears = arrearsByResident.get(me.id)?.periods || [];
-    const candidates = myArrears.filter((per) => {
-      const p = paymentLookup.get(`${me.id}:${per}`);
-      return !p || p.status === 'Ditolak' || p.status === 'Belum Bayar';
-    });
+    const candidates = myArrears.filter((per) => !isPeriodLockedForMe(per));
     if (candidates.length > 0) {
       setSelectedPayPeriods(candidates);
-    } else {
+    } else if (!isPeriodLockedForMe(selectedPeriod)) {
       setSelectedPayPeriods([selectedPeriod]);
+    } else {
+      setSelectedPayPeriods([]);
     }
     setExtraPayPeriods([]);
     setProofFile(null);
@@ -470,6 +469,15 @@ export default function WargaKitaApp({
     e.preventDefault();
     if (selectedPayPeriods.length === 0) {
       showToast('Pilih minimal 1 bulan pembayaran.', 'warning');
+      return;
+    }
+    const lockedSelected = selectedPayPeriods.filter((per) => isPeriodLockedForMe(per));
+    if (lockedSelected.length > 0) {
+      showToast(
+        `Bulan ${lockedSelected.map((p) => formatPeriod(p)).join(', ')} sudah Lunas atau masih menunggu verifikasi pengurus.`,
+        'warning'
+      );
+      setSelectedPayPeriods((prev) => prev.filter((per) => !isPeriodLockedForMe(per)));
       return;
     }
     const fd = new FormData(e.currentTarget);
@@ -513,6 +521,28 @@ export default function WargaKitaApp({
         proof_path: uploadedProofPath,
         status: 'Menunggu Verifikasi'
       }));
+
+      // Cek ulang ke database agar tidak terjadi duplikat dari tab/HP lain
+      let dupQuery = supabase
+        .from('fee_payments')
+        .select('period, status')
+        .in('period', selectedPayPeriods)
+        .in('status', ['Menunggu Verifikasi', 'Lunas']);
+      dupQuery = myHousehold
+        ? dupQuery.or(`resident_id.eq.${me.id},household_id.eq.${myHousehold.id}`)
+        : dupQuery.eq('resident_id', me.id);
+      const { data: existingDups } = await dupQuery;
+      if (existingDups && existingDups.length > 0) {
+        const dupLabels = Array.from(new Set(existingDups.map((d) => formatPeriod(d.period)))).join(', ');
+        showToast(
+          `Konfirmasi dibatalkan: ${dupLabels} sudah Lunas atau masih menunggu verifikasi.`,
+          'warning'
+        );
+        if (uploadedProofPath) {
+          await supabase.storage.from('payment-proofs').remove([uploadedProofPath]);
+        }
+        return;
+      }
 
       const { data, error } = await supabase.from('fee_payments').insert(rows).select();
       if (error) {
@@ -1129,7 +1159,31 @@ export default function WargaKitaApp({
   const myArrears = arrearsByResident.get(me.id) || { periods: [], total: 0 };
   const pctLunas = residents.length ? Math.round((feeCountsSelected.lunas / residents.length) * 100) : 0;
 
+  const getMyPaymentForPeriod = (per: string): FeePayment | undefined => {
+    if (myHousehold) {
+      const hp = paymentLookup.get(`h:${myHousehold.id}:${per}`);
+      if (hp) return hp;
+    }
+    return paymentLookup.get(`${me.id}:${per}`);
+  };
+
+  const isPeriodLockedForMe = (per: string): boolean => {
+    const st = getMyPaymentForPeriod(per)?.status;
+    return st === 'Lunas' || st === 'Menunggu Verifikasi';
+  };
+
+  const myPendingPeriods = useMemo(() => {
+    const set = new Set<string>();
+    for (const pay of payments) {
+      if (pay.status !== 'Menunggu Verifikasi') continue;
+      const isMine = pay.resident_id === me.id || (myHousehold && pay.household_id === myHousehold.id);
+      if (isMine) set.add(pay.period);
+    }
+    return Array.from(set).sort();
+  }, [payments, me.id, myHousehold]);
+
   // Periode yang bisa dicentang saat konfirmasi transfer rapel / bayar di muka
+  // Bulan yang sudah Lunas atau masih Menunggu Verifikasi otomatis disembunyikan
   const payablePeriodOptions = useMemo(() => {
     const set = new Set<string>([
       ...activePeriodsUpToNow,
@@ -1138,21 +1192,20 @@ export default function WargaKitaApp({
       ...extraPayPeriods
     ]);
     return Array.from(set).sort().filter((per) => {
-      const p = paymentLookup.get(`${me.id}:${per}`);
-      return p?.status !== 'Lunas';
+      const st = getMyPaymentForPeriod(per)?.status;
+      return st !== 'Lunas' && st !== 'Menunggu Verifikasi';
     });
-  }, [activePeriodsUpToNow, selectedPeriod, period, extraPayPeriods, paymentLookup, me.id]);
+  }, [activePeriodsUpToNow, selectedPeriod, period, extraPayPeriods, paymentLookup, me.id, myHousehold]);
 
   const nextPayPeriodToAdd = useMemo(() => {
-    const all = [...payablePeriodOptions, ...extraPayPeriods].sort();
+    const all = [...payablePeriodOptions, ...myPendingPeriods, ...extraPayPeriods].sort();
     let candidate = shiftPeriod(all.length > 0 ? all[all.length - 1] : period, 1);
     for (let i = 0; i < 24; i++) {
-      const p = paymentLookup.get(`${me.id}:${candidate}`);
-      if (p?.status !== 'Lunas') break;
+      if (!isPeriodLockedForMe(candidate)) break;
       candidate = shiftPeriod(candidate, 1);
     }
     return candidate;
-  }, [payablePeriodOptions, extraPayPeriods, period, paymentLookup, me.id]);
+  }, [payablePeriodOptions, myPendingPeriods, extraPayPeriods, period, paymentLookup, me.id, myHousehold]);
 
   function handleAddNextPayPeriod() {
     if (extraPayPeriods.length >= 24) {
@@ -2303,6 +2356,11 @@ export default function WargaKitaApp({
 
               {modal.type === 'payConfirm' && (
                 <form onSubmit={handlePayConfirm} className="space-y-3">
+                  {myPendingPeriods.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-800">
+                      Bulan <strong>{myPendingPeriods.map((x) => formatPeriod(x)).join(', ')}</strong> sedang <strong>menunggu verifikasi pengurus</strong> sehingga tidak bisa dikonfirmasi ulang sampai diproses.
+                    </div>
+                  )}
                   <div>
                     <p className="text-xs font-bold text-slate-700 mb-2">Pilih Bulan yang Dibayar:</p>
                     <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -2380,7 +2438,7 @@ export default function WargaKitaApp({
                   </div>
                   <button
                     type="submit"
-                    disabled={proofUploading}
+                    disabled={proofUploading || selectedPayPeriods.length === 0}
                     className="w-full py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 disabled:opacity-60 text-white font-bold text-sm"
                   >
                     {proofUploading ? 'Mengompresi & Mengirim...' : 'Kirim Konfirmasi Pembayaran'}
